@@ -507,6 +507,8 @@
 
   let busy = false;
   const chatHistory = [];
+  let lastAsset = null;
+  let disclaimed = false;
   const form = $("orb-form");
   const historyLimit = Number(form.dataset.historyLimit);
   const chatMaxBytes = Number(form.dataset.chatMaxBytes);
@@ -537,6 +539,8 @@
 
     try {
       const payload = { message: text, history: chatHistory.slice(-historyLimit) };
+      if (lastAsset) payload.last_asset = lastAsset;
+      if (disclaimed) payload.disclaimed = true;
       while (payload.history.length && encoder.encode(JSON.stringify(payload)).length > chatMaxBytes) {
         payload.history.shift();
       }
@@ -544,9 +548,11 @@
       if (currentTurn !== turn) return;
       const reply = cleanText(data.reply || "El servidor no devolvió una respuesta.");
       chatHistory.push({ role: "user", content: text }, { role: "assistant", content: reply });
+      if (/cotizaci[oó]n (?:en vivo|actual)/i.test(reply)) disclaimed = true;
       if (chatHistory.length > historyLimit) chatHistory.splice(0, chatHistory.length - historyLimit);
       if (input.value.trim() === text) input.value = "";
       const assets = normalizeAssets(data);
+      if (assets.length === 1 && assets[0].id) lastAsset = assets[0].id;
       if (assets.length) {
         renderAssetCards(assets);
         void renderCharts(assets);

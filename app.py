@@ -167,9 +167,13 @@ solo si te los piden.
 La única fuente de precios son los cierres históricos de Yahoo Finance,
 descargados con yfinance. Usa consultar_modelo_financiero para cifras. Conserva
 su fecha, valor y unidad. Los índices se expresan en puntos. Distingue cierre y
-proyección. KambIA simula decisiones al corte histórico. Evita presentar una
-simulación como un consejo sobre operaciones actuales. Ante una pregunta ajena
-al laboratorio, indica en una frase qué puedes consultar."""
+proyección. KambIA simula decisiones al corte histórico. Si preguntan si
+comprar, contesta comprar o esperar según la simulación con los datos del corte.
+Recuerda la conversación: frases como «y compro o no», «con lo que tienes» o
+«y el euro» se refieren al activo y al tema anteriores. Nunca repitas tu
+respuesta anterior; cambia la forma de decirlo. Aclara solo una vez por
+conversación que no es cotización en vivo ni recomendación. Ante una pregunta
+ajena al laboratorio, indica en una frase qué puedes consultar."""
 
 ASSET_ALIASES = {
     "IXIC": r"nasdaq|ixic",
@@ -213,7 +217,125 @@ def display_date(value):
     return f"{day.day} de {MONTHS[day.month - 1]} de {day.year}"
 
 
-def currency_purchase(message, history, method, window, depth):
+WEEKDAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+TECH_PHRASE = {
+    "base": "la referencia base",
+    "linear": "la regresión",
+    "tree": "el árbol de decisión",
+    "lstm": "la LSTM",
+}
+RECOMMEND = (
+    r"\b(?:recomiend\w*|recomendar\w*|conviene|convendr\w*|invert\w*|invierto"
+    r"|sugier\w*|suger\w*|vale la pena|qu[eé] har[ií]as)\b"
+)
+DECIDED = re.compile(r"compraría|esperaría|habría comprado|habría esperado", re.I)
+DISCLAIMER = re.compile(r"cotizaci[oó]n (?:en vivo|actual)", re.I)
+
+
+def short_date(value):
+    day = date.fromisoformat(value)
+    return f"{WEEKDAYS[day.weekday()]} {day.day}"
+
+
+def turns(history):
+    return [
+        (item["role"], item["content"][:2000]) for item in history
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant")
+        and isinstance(item.get("content"), str)
+    ]
+
+
+def last_reply(history):
+    return next((text for role, text in reversed(turns(history)) if role == "assistant"), "")
+
+
+def said_disclaimer(history):
+    return any(role == "assistant" and DISCLAIMER.search(text) for role, text in turns(history))
+
+
+def context_asset(message, history, last_asset=None):
+    """Asset under discussion: the message, then the newest turn, then the frontend hint."""
+    ids = mentioned_assets(message)
+    if ids:
+        return ids[0] if len(ids) == 1 else None
+    for _, text in reversed(turns(history)):
+        if ids := mentioned_assets(text):
+            if len(ids) == 1:
+                return ids[0]
+            break
+    return last_asset if last_asset in ASSETS else None
+
+
+def decision_topic(history):
+    recent = turns(history)[-4:]
+    return any(
+        (role == "user" and re.search(PURCHASE_INTENT + "|" + RECOMMEND, text, re.I))
+        or (role == "assistant" and DECIDED.search(text))
+        for role, text in recent
+    )
+
+
+def pick(options, history, topic="", rotate=True):
+    """Rotate phrasings per asset and never repeat the previous assistant reply."""
+    said = rotate and sum(
+        1 for role, text in turns(history)
+        if role == "assistant" and DECIDED.search(text) and topic.lower() in text.lower()
+    )
+    previous = last_reply(history).strip()
+    for step in range(len(options)):
+        option = options[(said + step) % len(options)]
+        if option.strip() != previous:
+            return option
+    return options[0]
+
+
+def index_decision(asset, message, history, explain=False):
+    close, forecast = asset["ultimo_cierre"], asset["proyeccion"]
+    buy = buy_now(forecast, close)
+    pct = asset["variacion_pct"]
+    amount = f"{abs(pct):.1f}".replace(".", ",")
+    flat = amount == "0,0"
+    move = "casi no se mueve" if flat else f"{'sube' if pct > 0 else 'baja'} {amount} %"
+    moving = "casi quieto" if flat else f"{'subiendo' if pct > 0 else 'bajando'} {amount} %"
+    name, day = asset["activo"], short_date(asset["fecha_datos"])
+    tech = TECH_PHRASE.get(asset["tecnica_id"], "el modelo")
+    verb, action = ("compraría", "comprar") if buy else ("esperaría", "esperar")
+    if explain:
+        options = [
+            f"Porque con los cierres hasta el {day}, {tech} estima {market_value(asset, 'proyeccion')} "
+            f"frente a {market_value(asset, 'ultimo_cierre')}. Por eso {verb}.",
+            f"El modelo ve al {name} {moving} para la siguiente sesión, y con esa señal la regla es {action}.",
+        ]
+    else:
+        options = [
+            f"Con los datos del {day}, {tech} proyecta que el {name} {move}, así que en la simulación {verb}.",
+            f"{'Sí, compraría' if buy else 'No, por ahora esperaría'}. Al cierre del {day}, "
+            f"el modelo ve al {name} {moving} en la siguiente sesión.",
+            f"Mi respuesta sigue igual, {verb}. El {name} {move} según el corte del {day}. Si quieres, lo comparo con otro índice.",
+        ]
+    reply = pick(options, history, name, rotate=not explain)
+    if not said_disclaimer(history):
+        reply += " Ojo, no es cotización en vivo ni recomendación."
+    asset["decision_compra"] = {"accion": "Comprar" if buy else "Esperar", "moneda": name}
+    result = local_response(reply, [asset])
+    result["_index_decision"] = True
+    return result
+
+
+def asset_switch(message, history):
+    """Short follow-ups like 'y el euro?' keep the topic (buy or wait) of the conversation."""
+    text = message.strip(" \t\n.,¡!¿?")
+    ids = mentioned_assets(text)
+    if (
+        len(ids) != 1 or len(text.split()) > 4
+        or re.search(PURCHASE_INTENT + "|" + MARKET_FACT, text, re.I)
+        or not decision_topic(history)
+    ):
+        return None
+    return ids[0]
+
+
+def currency_purchase(message, history, method, window, depth, context=None):
     text = message.strip(" \t\n.,¡!¿?")
     if re.match(r"^(?:a cu[aá]nto|cu[aá]nto (?:cuesta|sale|pagar[ií]a)|precio)\b", text, re.I):
         return None
@@ -230,7 +352,9 @@ def currency_purchase(message, history, method, window, depth):
     elif re.match(r"^(?:con|en|pagando en) ", text, re.I) and previous:
         if re.search(PURCHASE_INTENT, previous[-1], re.I):
             text = f"{previous[-1].rstrip('?! ')} {text}"
-    if not re.search(PURCHASE_INTENT, text, re.I):
+    if not re.search(PURCHASE_INTENT, text, re.I) and not (
+        context and (re.search(RECOMMEND, text, re.I) or (explain and decision_topic(history)))
+    ):
         return None
     if UNSUPPORTED_CURRENCY.search(text):
         return local_response("Tengo datos para dólar/sol y euro/dólar. ¿Te sirve alguno de esos pares?")
@@ -245,25 +369,21 @@ def currency_purchase(message, history, method, window, depth):
             text = recent
     if not tokens:
         ids = mentioned_assets(message)
+        remembered = False
         if not ids and not re.search(r"moneda|divisa", message, re.I):
             ids = next(
                 (ids for turn in reversed(previous) if (ids := mentioned_assets(turn))), []
             )
+            if not ids and context:
+                ids = [context]
+            remembered = bool(ids)
         if len(ids) == 1 and ASSETS[ids[0]]["unit"] == "puntos":
             index = analizar_activo(ids[0], method=method, window=window, depth=depth)
-            close, forecast = index["ultimo_cierre"], index["proyeccion"]
-            trend = "a mantenerse"
-            if forecast < close:
-                trend = "a bajar"
-            elif forecast > close:
-                trend = "a subir"
-            return local_response(
-                f"Para decidir una compra hoy, revisaría primero una cotización actual. "
-                f"En el corte del {display_date(index['fecha_datos'])}, {index['activo']} apuntaba {trend}.",
-                [index],
-            )
-        if re.search(r"\bfacturas?\b|kamb[ií]a", text, re.I):
+            return index_decision(index, message, history, explain=bool(explain))
+        if re.search(r"\bfacturas?\b|kamb[ií]a", text, re.I) or (remembered and ids == ["USDPEN"]):
             target, payment = "USD", "PEN"
+        elif remembered and ids == ["EURUSD"]:
+            target, payment = "EUR", "USD"
         elif mentioned_assets(text) or not re.search(r"moneda|compr|esper", text, re.I):
             return None
         else:
@@ -291,6 +411,8 @@ def currency_purchase(message, history, method, window, depth):
             re.I,
         ):
             target, payment = payment, target
+        if payment is None and target == "EUR" and context == "EURUSD" and not CURRENCY.search(message):
+            payment = "USD"
         if payment is None and target != "USD":
             return local_response(f"¿Con qué moneda vas a comprar {CURRENCY_LABEL[target][0]}?")
         payment = payment or "PEN"
@@ -315,10 +437,21 @@ def currency_purchase(message, history, method, window, depth):
         else f"Se esperaba que el {CURRENCY_LABEL[target][1]} {movement} frente al {CURRENCY_LABEL[payment][1]}."
     )
     cutoff = display_date(asset["fecha_datos"])
-    reply = f"Habría {action} {CURRENCY_LABEL[target][0]} en la simulación del {cutoff}. {reason}"
+    options = [
+        f"Habría {action} {CURRENCY_LABEL[target][0]} en la simulación del {cutoff}. {reason}",
+        f"{'Sí, compraría' if buy else 'No, por ahora esperaría'}. Con los datos del "
+        f"{short_date(asset['fecha_datos'])}, {reason[0].lower()}{reason[1:]}",
+        f"Sigo en lo mismo, {'compraría' if buy else 'esperaría para comprar'} "
+        f"{CURRENCY_LABEL[target][0]}. {reason}",
+    ]
     if explain:
-        reply = f"{reason} Era la estimación para la siguiente sesión al {cutoff}."
-    if re.search(r"\b(?:hoy|ahora|mañana|esta semana|este mes)\b", message, re.I):
+        options = [f"{reason} Era la estimación para la siguiente sesión al {cutoff}."]
+    reply = pick(options, history, CURRENCY_LABEL[target][1]) if any(DECIDED.search(t) for r, t in turns(history) if r == "assistant") else options[0]
+    if explain and reply.strip() == last_reply(history).strip():
+        reply = f"La regla compara la proyección con el último cierre del {cutoff}. {reason}"
+    if re.search(
+        r"\b(?:hoy|ahora|mañana|esta semana|este mes)\b", message, re.I
+    ) and not said_disclaimer(history):
         reply += " Para decidir hoy, hace falta una cotización actual."
     asset["decision_compra"] = {
         "accion": "Comprar" if buy else "Esperar",
@@ -474,41 +607,62 @@ def chat():
     if not isinstance(history, list):
         raise ValueError("El historial debe ser una lista.")
     history = history[-CHAT_HISTORY_LIMIT:]
+    if data.get("disclaimed") is True and not said_disclaimer(history):
+        history = [{"role": "assistant", "content": "Aclarado: no es cotización en vivo ni recomendación."}] + history
     if method == "lstm" and not neural_available():
         raise ValueError("LSTM requiere el extra neural (PyTorch).")
-    if purchase := currency_purchase(message, history, method, window, depth):
-        return jsonify(purchase)
-    if reply := quick_reply(message, asset):
-        return jsonify(local_response(reply))
-
-    ids = mentioned_assets(message)
-    explanation = re.search(r"por qu[eé]|explica|qu[eé] significa|qu[eé] es", message, re.I)
-    if ids and not explanation and re.search(MARKET_FACT, message, re.I):
-        return jsonify(offline_reply(message, asset, method, window, depth))
-
+    last_asset = data.get("last_asset")
+    if not isinstance(last_asset, str) or last_asset not in ASSETS:
+        last_asset = None
+    context = context_asset(message, history, last_asset)
+    focus = context or asset
     key = os.getenv("GROQ_API_KEY", "").strip()
+
+    switch = asset_switch(message, history)
+    if switch and ASSETS[switch]["unit"] == "puntos":
+        index = analizar_activo(switch, method=method, window=window, depth=depth)
+        purchase = index_decision(index, message, history)
+    elif switch:
+        pair = "¿Compro dólares con soles?" if switch == "USDPEN" else "¿Compro euros con dólares?"
+        purchase = currency_purchase(pair, history, method, window, depth)
+    else:
+        purchase = currency_purchase(message, history, method, window, depth, context)
+    preset = None
+    if purchase:
+        if not (purchase.pop("_index_decision", False) and key):
+            return jsonify(purchase)
+        preset = purchase
+    elif reply := quick_reply(message, focus):
+        return jsonify(local_response(reply))
+    else:
+        ids = mentioned_assets(message)
+        explanation = re.search(r"por qu[eé]|explica|qu[eé] significa|qu[eé] es", message, re.I)
+        if ids and not explanation and re.search(MARKET_FACT, message, re.I):
+            return jsonify(offline_reply(message, focus, method, window, depth))
+
     if not key:
-        return jsonify(offline_reply(message, asset, method, window, depth))
+        return jsonify(offline_reply(message, focus, method, window, depth))
     try:
         from groq import Groq
 
         client = Groq(api_key=key, timeout=20, max_retries=0)
-        messages = [
-            {
-                "role": "system",
-                "content": SYSTEM
-                + f" Activo seleccionado: {asset}; técnica seleccionada: {method}.",
-            }
-        ]
-        for item in history:
-            if (
-                isinstance(item, dict)
-                and item.get("role") in ("user", "assistant")
-                and isinstance(item.get("content"), str)
-            ):
-                messages.append(
-                    {"role": item["role"], "content": item["content"][:2000]}
+        system = SYSTEM + f" Activo en conversación: {focus}; técnica seleccionada: {method}."
+        if preset:
+            (facts,) = preset["market_data"]
+            system += (
+                f" El usuario sigue hablando de {facts['activo']}. Datos del "
+                f"{short_date(facts['fecha_datos'])} de la captura: {facts['tecnica']} proyecta "
+                f"{facts['variacion_pct']:+.2f} % para la siguiente sesión y la regla de la "
+                f"simulación dice {facts['decision_compra']['accion'].lower()}. Responde directo "
+                "con comprar o esperar y esa cifra, sin repetir tu respuesta anterior."
+                + (
+                    " Ya aclaraste que no es cotización en vivo; no lo repitas."
+                    if said_disclaimer(history)
+                    else " Aclara una sola vez que no es cotización en vivo ni recomendación."
                 )
+            )
+        messages = [{"role": "system", "content": system}]
+        messages.extend({"role": role, "content": text} for role, text in turns(history))
         messages.append({"role": "user", "content": message})
         collected = {}
         for _ in range(3):
@@ -525,16 +679,23 @@ def chat():
                 reply = (msg.content or "").strip()
                 if not reply:
                     raise RuntimeError("Groq devolvió una respuesta vacía.")
+                if preset and (
+                    len(reply.split()) > 38
+                    or reply == last_reply(history).strip()
+                    or not re.search(r"compr|esper", reply, re.I)
+                ):
+                    return jsonify(preset)
                 if len(reply.split()) > 38:
                     if collected:
                         assets = list(collected.values())
                         return jsonify(local_response(market_reply(message, assets), assets))
-                    return jsonify(offline_reply(message, asset, method, window, depth))
+                    return jsonify(offline_reply(message, focus, method, window, depth))
+                assets = list(collected.values()) or (preset["market_data"] if preset else [])
                 return jsonify(
                     reply=reply,
-                    tool_used=bool(collected),
-                    market_data=list(collected.values()),
-                    activos_consultados=[a["activo"] for a in collected.values()],
+                    tool_used=bool(assets),
+                    market_data=assets,
+                    activos_consultados=[a["activo"] for a in assets],
                     mode="groq",
                 )
             messages.append(
@@ -549,7 +710,7 @@ def chat():
                     args = json.loads(tc.function.arguments)
                     try:
                         result = analizar_activo(
-                            args.get("activo_id", asset),
+                            args.get("activo_id", focus),
                             method=args.get("method", method),
                             window=window,
                             depth=depth,
@@ -571,7 +732,7 @@ def chat():
             "Groq no disponible (%s). Se utiliza el modo local.",
             type(error).__name__,
         )
-        result = offline_reply(message, asset, method, window, depth)
+        result = preset or offline_reply(message, focus, method, window, depth)
         result["notice"] = "Groq no respondió. El modo local sigue disponible."
         return jsonify(result)
 

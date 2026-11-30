@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -427,3 +428,91 @@ def test_purchase_followup_uses_at_most_twelve_messages(extra_messages, keeps_na
     else:
         assert r.json["market_data"] == []
         assert "¿Qué moneda" in r.json["reply"]
+
+
+NASDAQ_TALK = [
+    "¿Cómo va el Nasdaq Composite?",
+    "Y compro o no",
+    "Con la cotización que tienes lo compraría",
+    "Ya pero puedo comprarla o no qué me recomiendas",
+]
+
+
+def talk(messages, **extra):
+    """Plays the conversation like orbe.js: user and assistant turns plus the last asset."""
+    client, history, last_asset, replies = app.test_client(), [], None, []
+    for message in messages:
+        payload = {"message": message, "history": history[-12:], **extra}
+        if last_asset:
+            payload["last_asset"] = last_asset
+        data = client.post("/api/chat", json=payload).json
+        history += [{"role": "user", "content": message}, {"role": "assistant", "content": data["reply"]}]
+        if len(data["market_data"]) == 1:
+            last_asset = data["market_data"][0]["activo_id"]
+        replies.append(data)
+    return replies
+
+
+def test_orbe_remembers_the_asset_and_answers_directly_without_repeating(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    replies = talk(NASDAQ_TALK)
+    texts = [r["reply"] for r in replies]
+    nasdaq = replies[0]["market_data"][0]
+    expected = "compraría" if nasdaq["proyeccion"] >= nasdaq["ultimo_cierre"] else "esperaría"
+    for previous, current in zip(texts, texts[1:]):
+        assert current != previous
+    for r in replies[1:]:
+        assert r["market_data"][0]["activo_id"] == "IXIC"
+        assert "Nasdaq" in r["reply"]
+        assert expected in r["reply"].lower()
+        assert r["market_data"][0]["decision_compra"]["accion"] in ("Comprar", "Esperar")
+        assert len(r["reply"].split()) <= 38
+    assert "viernes 27" in texts[1]
+    assert sum("no es cotización en vivo ni recomendación" in t for t in texts) == 1
+
+
+def test_orbe_keeps_the_topic_when_switching_asset(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    *_, euro = talk(NASDAQ_TALK[:2] + ["¿Y el euro?"])
+    (asset,) = euro["market_data"]
+    assert asset["activo_id"] == "EURUSD"
+    assert asset["decision_compra"]["moneda"] == "euros"
+    assert re.search(r"compr|esper", euro["reply"], re.I)
+
+
+def test_orbe_remembers_the_asset_from_the_frontend_hint(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    r = app.test_client().post(
+        "/api/chat", json={"message": "¿Qué me recomiendas?", "last_asset": "DJI"}
+    ).json
+    assert r["market_data"][0]["activo_id"] == "DJI"
+    assert re.search(r"compraría|esperaría", r["reply"])
+
+
+def test_groq_receives_history_for_purchase_followups(monkeypatch):
+    from groq.types.chat import ChatCompletionMessage
+
+    seen = []
+
+    def complete(**kwargs):
+        seen.append(kwargs["messages"])
+        facts = kwargs["messages"][0]["content"]
+        action = "esperaría" if "dice esperar" in facts else "compraría"
+        message = ChatCompletionMessage(
+            role="assistant", content=f"Con el corte del viernes 27, {action} el Nasdaq. Turno {len(seen)}."
+        )
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr("groq.Groq", lambda **kwargs: client)
+    history = [
+        {"role": "user", "content": "¿Cómo va el Nasdaq Composite?"},
+        {"role": "assistant", "content": "Nasdaq Composite cerró en 20,000 puntos."},
+    ]
+    r = app.test_client().post("/api/chat", json={"message": "Y compro o no", "history": history}).json
+    assert r["mode"] == "groq"
+    assert r["market_data"][0]["activo_id"] == "IXIC"
+    roles = [m["role"] for m in seen[-1]]
+    assert roles == ["system", "user", "assistant", "user"]
+    assert "Nasdaq Composite" in seen[-1][0]["content"]

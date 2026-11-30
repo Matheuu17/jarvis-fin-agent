@@ -1,183 +1,284 @@
-import json
-import os
-import traceback
-from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request
-from groq import Groq
+"""Jarvis: experiments work offline; Groq is an optional explanation layer."""
 
+import csv
+import importlib.util
+import io
+import json
+import logging
+import os
+import re
+from pathlib import Path
+
+from dotenv import load_dotenv
+from flask import Flask, Response, jsonify, render_template, request
+
+from lab import ASSETS, experiment, invoice_experiment
 from predictor import analizar_activo
 
-load_dotenv()
-
+load_dotenv(Path(__file__).with_name(".env"))
 app = Flask(__name__)
-
-api_key = os.getenv("GROQ_API_KEY")
-if not api_key:
-    print("ADVERTENCIA: No se encontró GROQ_API_KEY en el archivo .env")
-
-client = Groq(api_key=api_key)
+app.config["MAX_CONTENT_LENGTH"] = 24 * 1024
+logger = logging.getLogger(__name__)
 
 
-def obtener_modelo_groq() -> str:
-    try:
-        modelos_cuenta = [m.id for m in client.models.list().data]
-        preferidos = [
-            "meta-llama/llama-4-maverick-17b-128e-instruct",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "openai/gpt-oss-120b",
-            "qwen/qwen3-32b",
-            "llama3-70b-8192",
-        ]
-        for candidato in preferidos:
-            if candidato in modelos_cuenta:
-                return candidato
-        for m_id in modelos_cuenta:
-            if "whisper" not in m_id and "guard" not in m_id and "tts" not in m_id:
-                return m_id
-    except Exception:
-        pass
-    return "meta-llama/llama-4-scout-17b-16e-instruct"
+def body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError("Envía un objeto JSON válido.")
+    return data
 
 
-MODELO_ACTIVO = obtener_modelo_groq()
-print(f"[GROQ] Modelo activo: {MODELO_ACTIVO}")
-
-SYSTEM_INSTRUCTION = """
-Eres J.A.R.V.I.S., un agente inteligente especializado en análisis financiero cuantitativo.
-Responde siempre en español, de forma concisa, directa y con tono analítico profesional (máximo 2 o 3 oraciones, pensado para ser leído por voz).
-Tienes 4 modelos neuronales LSTM entrenados en PyTorch:
-- IXIC: Nasdaq Composite
-- GSPC: S&P 500
-- DJI: Dow Jones Industrial
-- EURUSD: Par de divisas Euro / Dólar
-
-SOLO invoca la herramienta 'consultar_modelo_financiero' cuando el usuario pida analizar, predecir o consultar recomendaciones sobre alguno de estos activos o el mercado.
-Si el usuario hace preguntas conceptuales sobre inversiones, gestión de riesgo o Deep Learning, responde con tu propio conocimiento sin llamar herramientas.
-Cuando uses la herramienta, cita los valores reales devueltos y aclara brevemente que es una proyección estadística del modelo LSTM.
-"""
-
-TOOLS_SCHEMA = [
-    {
-        "type": "function",
-        "function": {
-            "name": "consultar_modelo_financiero",
-            "description": "Ejecuta la red neuronal LSTM correspondiente en PyTorch para predecir el siguiente cierre de un activo financiero y emitir una señal.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "activo_id": {
-                        "type": "string",
-                        "enum": ["IXIC", "GSPC", "DJI", "EURUSD"],
-                        "description": "Identificador del activo: IXIC (Nasdaq), GSPC (S&P 500), DJI (Dow Jones) o EURUSD (Euro/Dólar).",
-                    },
-                    "umbral_pct": {
-                        "type": "number",
-                        "description": "Porcentaje mínimo de variación para emitir señal de compra o venta (por defecto 0.25).",
-                    },
-                },
-                "required": ["activo_id"],
-            },
-        },
+def options(data):
+    return {
+        "asset": data.get("asset", "IXIC"),
+        "window": data.get("window", 20),
+        "depth": data.get("depth", 4),
+        "include_lstm": data.get("include_lstm", False),
     }
-]
 
 
-@app.route("/")
+@app.errorhandler(ValueError)
+def invalid(error):
+    return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(413)
+def large(error):
+    return jsonify(error="La consulta es demasiado larga."), 413
+
+
+@app.get("/")
 def index():
     return render_template("index.html")
 
 
-@app.route("/api/chat", methods=["POST"])
-def chat():
-    data = request.get_json()
-    user_message = data.get("message", "").strip()
+@app.get("/api/config")
+def config():
+    return jsonify(
+        assets=ASSETS,
+        groq_available=bool(os.getenv("GROQ_API_KEY")),
+        default_asset="IXIC",
+        neural_available=importlib.util.find_spec("torch") is not None,
+    )
 
-    if not user_message:
-        return jsonify({"reply": "No recibí ninguna instrucción.", "tool_used": False})
 
-    messages = [
-        {"role": "system", "content": SYSTEM_INSTRUCTION},
-        {"role": "user", "content": user_message},
+@app.post("/api/experiment")
+def run():
+    return jsonify(experiment(**options(body())))
+
+
+@app.post("/api/invoices")
+def invoices():
+    data = body()
+    opts = options(data)
+    opts["asset"] = "USDPEN"
+    amount = data.get("amount", 10000)
+    spread = data.get("spread_pct", 0.1)
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or isinstance(spread, bool)
+        or not isinstance(spread, (int, float))
+    ):
+        raise ValueError("Monto y costo de cambio deben ser números.")
+    return jsonify(
+        invoice_experiment(experiment(**opts), amount, data.get("deadline", 10), spread)
+    )
+
+
+@app.post("/api/export")
+def export():
+    r = experiment(**options(body()))
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(
+        [
+            "activo",
+            "fecha_corte",
+            "ventana",
+            "profundidad",
+            "tecnica",
+            "mae",
+            "rmse",
+            "mejora_vs_base_pct",
+            "evaluacion_ms",
+            "predicciones_prueba",
+        ]
+    )
+    for row in r["rows"]:
+        writer.writerow(
+            [
+                r["asset"],
+                r["as_of"],
+                r["window"],
+                r["depth"],
+                row["name"],
+                row["mae"],
+                row["rmse"],
+                row["improvement_pct"],
+                row["evaluation_ms"],
+                r["test_n"],
+            ]
+        )
+    return Response(
+        out.getvalue(),
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename=jarvis-{r['asset']}.csv"
+        },
+    )
+
+
+TOOL = {
+    "type": "function",
+    "function": {
+        "name": "consultar_modelo_financiero",
+        "description": "Consulta proyección experimental y validación temporal de un activo en una captura histórica.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "activo_id": {"type": "string", "enum": list(ASSETS)},
+                "method": {
+                    "type": "string",
+                    "enum": ["base", "linear", "tree", "lstm"],
+                },
+            },
+            "required": ["activo_id"],
+        },
+    },
+}
+SYSTEM = """Eres Jarvis, asistente educativo del laboratorio financiero del Equipo 07. Responde en español en 3 frases. Usa consultar_modelo_financiero para cifras y proyecciones. No inventes cifras ni afirmes que son datos en vivo. Di la fecha de los datos y la técnica cuando analices un activo. No des recomendaciones de inversión: explica el experimento, errores y límites. El modo base puede ganar. Groq explica resultados: no es una segunda técnica de pronóstico evaluada. Ante una consulta ajena al laboratorio, explica brevemente tu alcance."""
+
+
+def offline_reply(message, asset, method, window=20, depth=4):
+    aliases = {
+        "IXIC": r"nasdaq|ixic",
+        "GSPC": r"s&p|sp500|gspc",
+        "DJI": r"dow|dji",
+        "EURUSD": r"euro|eurusd",
+        "USDPEN": r"kambia|soles|dólar/sol|dolar/sol|usdpen|perú|peru",
+    }
+    ids = [key for key, p in aliases.items() if re.search(p, message, re.I)]
+    if not ids:
+        ids = [asset]
+    assets = [
+        analizar_activo(key, method=method, window=window, depth=depth) for key in ids
     ]
+    text = " ".join(
+        f"{a['activo']}: cierre {a['ultimo_cierre']:.{a['decimales']}f}, proyección {a['proyeccion']:.{a['decimales']}f} con {a['tecnica']}. Datos al {a['fecha_datos']}; MAE de prueba {a['mae_prueba']:.4f}."
+        for a in assets
+    )
+    return {
+        "reply": text
+        + " Es una proyección experimental, no una recomendación de inversión.",
+        "tool_used": True,
+        "activos_consultados": [a["activo"] for a in assets],
+        "market_data": assets,
+        "mode": "local",
+        "notice": "Resumen calculado localmente; conversación generativa disponible al configurar Groq.",
+    }
 
+
+@app.post("/api/chat")
+def chat():
+    data = body()
+    message = data.get("message", "")
+    asset = data.get("asset", "IXIC")
+    method = data.get("method", "linear")
+    window = data.get("window", 20)
+    depth = data.get("depth", 4)
+    if not isinstance(message, str) or not message.strip() or len(message) > 2000:
+        raise ValueError("Escribe una consulta de 1 a 2000 caracteres.")
+    if (
+        not isinstance(asset, str)
+        or asset not in ASSETS
+        or method not in ("base", "linear", "tree", "lstm")
+    ):
+        raise ValueError("Selecciona un activo y una técnica disponibles.")
+    if (
+        type(window) is not int
+        or window not in (5, 10, 20, 29)
+        or type(depth) is not int
+        or not 2 <= depth <= 8
+    ):
+        raise ValueError("Ventana o profundidad no válida.")
+    if not isinstance(data.get("history", []), list):
+        raise ValueError("El historial debe ser una lista.")
+    key = os.getenv("GROQ_API_KEY", "")
+    if not key:
+        return jsonify(offline_reply(message, asset, method, window, depth))
     try:
-        ultimo_market_data = None
-        activos_consultados = []
+        from groq import Groq
 
-        # Bucle agéntico: permite 1, 2 o más consultas encadenadas a PyTorch
-        for _ in range(5):
+        client = Groq(api_key=key, timeout=20, max_retries=0)
+        messages = [
+            {
+                "role": "system",
+                "content": SYSTEM
+                + f" Activo seleccionado: {asset}; técnica seleccionada: {method}.",
+            }
+        ]
+        history = data.get("history", [])
+        if not isinstance(history, list):
+            raise ValueError("El historial debe ser una lista.")
+        for item in history[-6:]:
+            if (
+                isinstance(item, dict)
+                and item.get("role") in ("user", "assistant")
+                and isinstance(item.get("content"), str)
+            ):
+                messages.append(
+                    {"role": item["role"], "content": item["content"][:2000]}
+                )
+        messages.append({"role": "user", "content": message})
+        collected = {}
+        for _ in range(3):
             response = client.chat.completions.create(
-                model=MODELO_ACTIVO,
+                model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
                 messages=messages,
-                tools=TOOLS_SCHEMA,
+                tools=[TOOL],
                 tool_choice="auto",
-                temperature=0.3,
+                temperature=0.2,
+                max_completion_tokens=600,
             )
-
-            response_message = response.choices[0].message
-            tool_calls = response_message.tool_calls
-
-            # Si ya no pide más herramientas, devolvemos la respuesta final
-            if not tool_calls:
-                return jsonify({
-                    "reply": response_message.content or "Análisis completado.",
-                    "tool_used": len(activos_consultados) > 0,
-                    "activos_consultados": activos_consultados,
-                    "market_data": ultimo_market_data,
-                })
-
-            # Agregamos el turno del asistente de forma limpia
-            messages.append({
-                "role": "assistant",
-                "content": response_message.content or "",
-                "tool_calls": [
+            msg = response.choices[0].message
+            if not msg.tool_calls:
+                return jsonify(
+                    reply=msg.content or "Consulta completada.",
+                    tool_used=bool(collected),
+                    market_data=list(collected.values()),
+                    activos_consultados=[a["activo"] for a in collected.values()],
+                    mode="groq",
+                )
+            messages.append(msg.model_dump(exclude_none=True))
+            if len(msg.tool_calls) > 5:
+                raise RuntimeError("Demasiadas consultas")
+            for tc in msg.tool_calls:
+                if tc.function.name != "consultar_modelo_financiero":
+                    result = {"error": "Herramienta no disponible."}
+                else:
+                    args = json.loads(tc.function.arguments)
+                    result = analizar_activo(
+                        args.get("activo_id", asset),
+                        method=args.get("method", method),
+                        window=window,
+                        depth=depth,
+                    )
+                    collected[result["activo_id"]] = result
+                messages.append(
                     {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in tool_calls
-                ],
-            })
-
-            # Ejecutamos cada modelo LSTM solicitado
-            for tool_call in tool_calls:
-                if tool_call.function.name == "consultar_modelo_financiero":
-                    args = json.loads(tool_call.function.arguments or "{}")
-                    activo_id = args.get("activo_id", "IXIC")
-                    umbral = args.get("umbral_pct", 0.25)
-
-                    resultado = analizar_activo(activo_id=activo_id, umbral_pct=umbral)
-                    ultimo_market_data = resultado
-                    if resultado["activo"] not in activos_consultados:
-                        activos_consultados.append(resultado["activo"])
-
-                    messages.append({
                         "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "name": "consultar_modelo_financiero",
-                        "content": json.dumps(resultado),
-                    })
-
-        return jsonify({
-            "reply": "Se alcanzó el límite de iteraciones del agente.",
-            "tool_used": len(activos_consultados) > 0,
-            "activos_consultados": activos_consultados,
-            "market_data": ultimo_market_data,
-        })
-
-    except Exception as e:
-        traceback.print_exc()
-        return jsonify({
-            "reply": f"Error en el núcleo del agente: {str(e)}",
-            "tool_used": False,
-            "market_data": None,
-        }), 500
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(result),
+                    }
+                )
+        raise RuntimeError("Límite de consultas alcanzado")
+    except Exception:
+        logger.warning("Groq no disponible; se utiliza resumen local.")
+        result = offline_reply(message, asset, method, window, depth)
+        result["notice"] = "Groq no respondió. El resumen local sigue disponible."
+        return jsonify(result)
 
 
 if __name__ == "__main__":
-    print("Iniciando J.A.R.V.I.S. Multi-Activo en http://127.0.0.1:5000 ...")
-    app.run(debug=True, port=5000)  
+    app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5057")), debug=False)

@@ -1,0 +1,2 @@
+# Experimento original
+Se conserva el notebook de Matías como antecedente. Sus métricas no validan los modelos de la nueva aplicación: ajustaba el escalador antes de la separación temporal y exportaba un modelo diferente de los cuatro cargados por el servidor anterior. Para la entrega se utiliza `main.ipynb` de la raíz y `lab.py`, que comparten protocolo con la interfaz. Los binarios antiguos de `modelos/` se conservan para trazabilidad, pero no se deserializan ni se usan en el nuevo motor.

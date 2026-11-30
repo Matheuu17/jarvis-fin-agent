@@ -182,6 +182,21 @@ ASSET_ALIASES = {
     "EURUSD": r"euro|eurusd",
     "USDPEN": r"kamb[ií]a|soles|d[oó]lar\s*/?\s*sol|usd\s*/\s*pen|usdpen|per[uú]|factura",
 }
+# El reconocimiento de voz suele escribir mal los nombres de los índices
+# (Nard Dak, Nardaq, ese pe 500, Dau Jones); se corrigen antes de interpretar.
+SPEECH_FIXES = (
+    (re.compile(r"\bna[rsz]{1,2}d?\s*-?\s*d?[aá](?:ck|q|k|c)\b", re.I), "Nasdaq"),
+    (re.compile(r"\b(?:ese\s*pe|es\s*pe|s\s*and\s*p|standard\s*(?:and|&)\s*poor'?s?)(?=\s*500|\b)", re.I), "S&P"),
+    (re.compile(r"\b(?:dau|dow)\s*y?jones\b|\bdau\b", re.I), "Dow Jones"),
+)
+
+
+def normalize_speech(message):
+    for pattern, name in SPEECH_FIXES:
+        message = pattern.sub(name, message)
+    return message
+
+
 MARKET_DECISION = r"\b(?:compr\w*|esper\w*|pag\w*)\b"
 PURCHASE_INTENT = r"\b(?:compr\w*|esper(?:o|ar|amos|aría)|cambiar|pag(?:o|ar|aría))\b"
 MARKET_FACT = r"compar|pron[oó]stic|predic|proye|cierre|analiz|an[aá]lisis|cotiz|precio|\bmae\b"
@@ -584,6 +599,8 @@ def offline_reply(message, asset, method, window=20, depth=4):
 def chat():
     data = body()
     message = data.get("message", "")
+    if isinstance(message, str):
+        message = normalize_speech(message)
     asset = data.get("asset", "IXIC")
     method = data.get("method", "linear")
     window = data.get("window", 20)

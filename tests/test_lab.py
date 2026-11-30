@@ -516,3 +516,13 @@ def test_groq_receives_history_for_purchase_followups(monkeypatch):
     roles = [m["role"] for m in seen[-1]]
     assert roles == ["system", "user", "assistant", "user"]
     assert "Nasdaq Composite" in seen[-1][0]["content"]
+
+
+def test_speech_misspellings_resolve_to_assets():
+    from app import mentioned_assets, normalize_speech
+
+    for heard in ("Qué tal sobre el Nard Dak", "me refería a Nardaq", "y el nasdak", "nas dak", "Nasdaq"):
+        assert mentioned_assets(normalize_speech(heard)) == ["IXIC"], heard
+    assert mentioned_assets(normalize_speech("cómo va el ese pe 500")) == ["GSPC"]
+    assert mentioned_assets(normalize_speech("y el dau jones")) == ["DJI"]
+    assert normalize_speech("compro dólares o espero") == "compro dólares o espero"

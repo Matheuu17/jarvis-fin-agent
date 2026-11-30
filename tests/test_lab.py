@@ -153,6 +153,10 @@ def test_workspace_routes(path, content):
         link in response.data
         for link in (b'href="/"', b'href="/mercados"', b'href="/kambia"')
     )
+    assert b'class="site-nav"' in response.data
+    assert f'href="{path}" aria-current="page"'.encode() in response.data
+    assert (b'id="orb-form"' in response.data) == (path == "/")
+    assert b'Conversa con Jarvis' not in response.data
 
 
 @pytest.mark.parametrize(
@@ -181,7 +185,9 @@ def test_chat_kambia_uses_evaluated_projection(monkeypatch):
     assert asset["activo_id"] == "USDPEN"
     assert asset["tecnica_id"] == "linear"
     assert asset["decision_kambia"] == expected
-    assert ("habría esperado" if expected == "Esperar" else "habría comprado") in response.json["reply"]
+    assert response.json["reply"].startswith(
+        "Habría esperado" if expected == "Esperar" else "Habría comprado"
+    )
 
 
 @pytest.mark.parametrize(
@@ -255,7 +261,7 @@ def test_groq_can_explain_the_kambia_tool_result(monkeypatch):
         ),
     )
     response = app.test_client().post(
-        "/api/chat", json={"message": "¿Por qué KambIA dice esperar para esta factura?"}
+        "/api/chat", json={"message": "¿Cómo funciona la regresión para KambIA?"}
     )
     assert response.status_code == 200
     assert response.json["mode"] == "groq"
@@ -330,3 +336,77 @@ def test_groq_long_answer_has_a_short_fallback(monkeypatch):
     assert response.status_code == 200
     assert response.json["mode"] == "local"
     assert len(response.json["reply"].split()) <= 48
+
+
+@pytest.mark.parametrize(
+    ("message", "asset_id", "currency", "inverse"),
+    [
+        ("¿Compro dólares o espero?", "USDPEN", "dólares", False),
+        ("¿Debería comprar dólares hoy o esperar?", "USDPEN", "dólares", False),
+        ("¿Compro euros con dólares?", "EURUSD", "euros", False),
+        ("¿Compro dólares con euros?", "EURUSD", "dólares", True),
+        ("¿Mejor cambiar dólares a soles?", "USDPEN", "soles", True),
+    ],
+)
+def test_currency_purchase_answers_before_statistics(
+    monkeypatch, message, asset_id, currency, inverse
+):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    r = app.test_client().post("/api/chat", json={"message": message})
+    assert r.status_code == 200
+    (asset,) = r.json["market_data"]
+    assert asset["activo_id"] == asset_id
+    close, forecast = asset["ultimo_cierre"], asset["proyeccion"]
+    if inverse:
+        close, forecast = forecast, close
+    expected = "Comprar" if forecast >= close else "Esperar"
+    assert asset["decision_compra"] == {"accion": expected, "moneda": currency}
+    assert r.json["reply"].startswith(
+        "Habría comprado" if expected == "Comprar" else "Habría esperado"
+    )
+    assert f"{asset['ultimo_cierre']:.4f}" not in r.json["reply"]
+    assert len(r.json["reply"].split()) <= 38
+    if "hoy" in message:
+        assert "cotización actual" in r.json["reply"]
+
+
+def test_currency_purchase_asks_for_the_missing_currency_and_uses_the_reply(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    client = app.test_client()
+    message = "¿Compro euros o espero?"
+    first = client.post("/api/chat", json={"message": message}).json
+    assert first["market_data"] == []
+    assert first["reply"] == "¿Con qué moneda vas a comprar euros?"
+    history = [
+        {"role": "user", "content": message},
+        {"role": "assistant", "content": first["reply"]},
+    ]
+    second = client.post(
+        "/api/chat", json={"message": "Con dólares", "history": history}
+    ).json
+    assert second["market_data"][0]["activo_id"] == "EURUSD"
+    assert second["market_data"][0]["decision_compra"]["moneda"] == "euros"
+    why = client.post(
+        "/api/chat",
+        json={"message": "¿Y por qué?", "history": history + [{"role": "user", "content": "Con dólares"}]},
+    ).json
+    assert why["reply"].startswith("Se esperaba que el euro")
+
+
+@pytest.mark.parametrize("message", ["¿Compro euros con soles?", "¿Compro dólares canadienses?"])
+def test_currency_purchase_with_unsupported_pair_never_substitutes_another(monkeypatch, message):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    r = app.test_client().post("/api/chat", json={"message": message})
+    assert r.status_code == 200
+    assert r.json["market_data"] == []
+    assert "dólar/sol" in r.json["reply"]
+    assert "euro/dólar" in r.json["reply"]
+
+
+def test_currency_purchase_with_same_currency_asks_what_to_receive():
+    r = app.test_client().post(
+        "/api/chat", json={"message": "¿Compro dólares con dólares?"}
+    )
+    assert r.status_code == 200
+    assert r.json["market_data"] == []
+    assert "¿Qué moneda quieres recibir" in r.json["reply"]

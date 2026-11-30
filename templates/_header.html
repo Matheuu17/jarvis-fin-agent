@@ -1,0 +1,14 @@
+<a class="skip" href="#workspace">Saltar al contenido</a>
+<header class="site-header">
+  <div class="page-shell site-header-inner">
+    <a class="site-brand" href="/" aria-label="Jarvis, inicio">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 6h18v14l-9 7-9-7V6Zm4 7 5 4 5-4M16 17v7"/></svg>
+      <span>JARVIS</span>
+    </a>
+    <nav class="site-nav" aria-label="Espacios de trabajo">
+      <a href="/"{% if mode == 'orb' %} aria-current="page"{% endif %}>Orbe</a>
+      <a id="market-mode" href="/mercados"{% if mode == 'market' %} aria-current="page"{% endif %}>Mercados</a>
+      <a id="kambia-mode" href="/kambia"{% if mode == 'kambia' %} aria-current="page"{% endif %}>KambIA</a>
+    </nav>
+  </div>
+</header>

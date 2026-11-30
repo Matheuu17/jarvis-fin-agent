@@ -272,7 +272,7 @@
       id: asset.activo_id,
       method: asset.tecnica_id,
       technique: asset.tecnica,
-      decision: asset.decision_kambia,
+      purchase: asset.decision_compra,
       date: asset.fecha_datos,
       decimals: Number.isInteger(asset.decimales) ? asset.decimales : 2,
       close: asset.ultimo_cierre,
@@ -319,7 +319,7 @@
 
       [
         ["Último cierre", formatMetric(asset.close, asset.decimals)],
-        ["Proyección t+1", formatMetric(asset.projection, asset.decimals)],
+        ["Pronóstico", formatMetric(asset.projection, asset.decimals)],
         [
           "Variación",
           hasPercentage ? `${percentage >= 0 ? "▲ +" : "▼ "}${percentage.toFixed(2)}%` : "—",
@@ -334,8 +334,10 @@
 
       card.append(header, grid);
       card.append(createElement("p", "orb-chart-notes", `${asset.technique} · ${asset.date}`));
-      if (asset.decision) {
-        card.append(createElement("p", "orb-decision", `KambIA al corte histórico · ${asset.decision}`));
+      if (asset.purchase) {
+        const { accion, moneda } = asset.purchase;
+        const decision = accion === "Comprar" ? `Comprar ${moneda}` : `Esperar para comprar ${moneda}`;
+        card.append(createElement("p", "orb-decision", `Simulación · ${decision}`));
       }
       elements.assetStack.prepend(card);
     });
@@ -430,25 +432,10 @@
     elements.history.scrollTop = elements.history.scrollHeight;
   }
 
-  let pendingMessage = null;
-  let liveHistoryMessage = null;
-
-  function commitPendingMessage() {
-    liveHistoryMessage?.remove();
-    liveHistoryMessage = null;
-    if (pendingMessage) {
-      addMessage("jarvis", pendingMessage.text, pendingMessage.names, pendingMessage.error);
-      pendingMessage = null;
-    }
-  }
-
   function showReply(text, names, error = false) {
-    pendingMessage = { text, names, error };
-    notify(`“${text}”`, error);
+    notify(text, error);
     setTags(names);
-    liveHistoryMessage = createElement("div", "message live", "Respuesta actual en el núcleo central");
-    elements.history.append(liveHistoryMessage);
-    elements.history.scrollTop = elements.history.scrollHeight;
+    addMessage("jarvis", text, names, error);
   }
 
   let voices = [];
@@ -536,7 +523,6 @@
     clearTimeout(commandTimer);
     stopRecognition();
     stopMeter();
-    commitPendingMessage();
     addMessage("user", text);
     setTags([]);
     notify("Consultando el laboratorio…");
@@ -555,7 +541,6 @@
       const reply = cleanText(data.reply || "El servidor no devolvió una respuesta.");
       chatHistory.push({ role: "user", content: text }, { role: "assistant", content: reply });
       if (input.value.trim() === text) input.value = "";
-      $("orb-mode").textContent = data.notice || "Explicación con Groq";
       const assets = normalizeAssets(data);
       if (assets.length) {
         renderAssetCards(assets);
@@ -574,7 +559,6 @@
   }
 
   function finishTurn() {
-    commitPendingMessage();
     busy = false;
     send.disabled = false;
     paused = false;
@@ -738,7 +722,6 @@
     if (state === "speaking" && "speechSynthesis" in window) {
       turn++;
       speechSynthesis.cancel();
-      commitPendingMessage();
       busy = false;
       send.disabled = false;
       paused = false;

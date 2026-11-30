@@ -24,7 +24,9 @@ python -m pip install -r requirements.txt
 python app.py
 ```
 
-Abre http://127.0.0.1:5057. El **Orbe** acepta texto o voz y muestra los gráficos de los activos consultados. Pulsa el orbe para dictar una consulta o activa «Jarvis» para usar esa palabra de activación. El micrófono requiere permiso y un navegador compatible. La respuesta se lee en voz alta por defecto y se puede silenciar. **Mercados** conserva la comparación y la descarga CSV. **KambIA** simula facturas en USD. La decisión «comprar hoy» o «esperar» del orbe se refiere al corte histórico de los datos.
+Abre http://127.0.0.1:5057. Desde la barra superior puedes entrar a **Orbe**, **Mercados** o **KambIA**. En el Orbe se conversa por texto o voz y se ven los gráficos de los activos consultados. Pulsa el orbe para dictar o activa «Jarvis» para usar esa palabra de activación. El micrófono requiere permiso y un navegador compatible. Puedes silenciar la respuesta hablada. En **Mercados** se comparan y descargan los resultados en CSV. En **KambIA** se simulan facturas en USD.
+
+Prueba «¿Compro dólares o espero?» o «¿Compro euros con dólares?». Jarvis responde primero con la decisión que habría tomado en la simulación histórica y el motivo. Los pares disponibles son dólar/sol y euro/dólar.
 
 Las comparaciones y el chat en modo local funcionan sin claves. Para conversación generativa, copia `.env.example` a `.env` y configura `GROQ_API_KEY`. `GROQ_MODEL` permite cambiar el modelo. El valor por defecto es `openai/gpt-oss-120b`. Si Groq falla, se usa el modo local. Mantén la clave fuera del repositorio.
 

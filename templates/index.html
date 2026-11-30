@@ -3,25 +3,24 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090e16">
 <title>Jarvis · Laboratorio financiero</title>
+<link rel="stylesheet" href="{{ url_for('static',filename='site.css') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}">
 <script src="{{ url_for('static',filename='chart.js') }}" defer></script>
 <script src="{{ url_for('static',filename='app.js') }}" defer></script>
 </head>
 <body data-mode="{{ mode }}">
-<a class="skip" href="#workspace">Saltar al análisis</a>
-<aside class="rail" aria-label="Navegación del laboratorio">
-  <a class="brand" href="/" aria-label="Jarvis, inicio"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 6h18v14l-9 7-9-7V6Zm4 7 5 4 5-4M16 17v7"/></svg><span>JARVIS<small>Laboratorio financiero</small></span></a>
-  <nav aria-label="Espacios de trabajo">
-    <a class="nav-button" href="/"><span>Orbe</span><small>Hablar con Jarvis</small></a>
-    <a class="nav-button" id="market-mode" href="/mercados"{% if mode == 'market' %} aria-current="page"{% endif %}><span>Mercados</span><small>Comparar predicciones</small></a>
-    <a class="nav-button" id="kambia-mode" href="/kambia"{% if mode == 'kambia' %} aria-current="page"{% endif %}><span>KambIA</span><small>Simular una factura en dólares</small></a>
-  </nav>
-  <div class="rail-note"><span class="status-dot"></span> Experimentos reproducibles<p>Datos históricos. Resultados medidos. El método más simple también puede ganar.</p></div>
-  <footer class="rail-footer">Agentes Inteligentes<br><strong>Equipo 07 · USIL</strong><a href="https://github.com/Matheuu17/jarvis-fin-agent" target="_blank" rel="noreferrer">Ver repositorio <span aria-hidden="true">↗</span></a></footer>
-</aside>
-<main id="workspace">
-  <header class="topbar"><span id="breadcrumb">Jarvis / Mercados</span><span class="snapshot" id="snapshot">Leyendo captura de datos…</span></header>
-  <section class="intro"><div><h1 id="page-title">Pon a prueba la predicción.</h1><p id="page-description">Compara técnicas con los mismos datos. Descubre cuánto aportan frente al último cierre.</p></div><button class="secondary" id="export" disabled>Exportar resultados</button></section>
+{% include "_header.html" %}
+<main id="workspace" class="page-shell" tabindex="-1">
+  <section class="intro">
+    <div>
+      <h1 id="page-title">{{ 'KambIA' if mode == 'kambia' else 'Mercados' }}</h1>
+      <p id="page-description">{{ 'Simula el pago de una factura en dólares.' if mode == 'kambia' else 'Compara pronósticos con los mismos datos históricos.' }}</p>
+    </div>
+    <div class="intro-actions">
+      <span class="snapshot" id="snapshot"></span>
+      <button class="secondary" id="export" disabled>Exportar resultados</button>
+    </div>
+  </section>
   <form id="experiment-form" class="controls" aria-label="Configurar experimento">
     <div class="field asset-field"><label for="asset">Activo</label><select id="asset" name="asset"><option value="IXIC">Nasdaq Composite</option><option value="GSPC">S&P 500</option><option value="DJI">Dow Jones</option><option value="EURUSD">Euro / dólar</option><option value="USDPEN">Dólar / sol</option></select></div>
     <div class="field"><label for="window">Ventana de datos</label><select id="window"><option value="5">5 sesiones</option><option value="10">10 sesiones</option><option value="20" selected>20 sesiones</option><option value="29">29 sesiones</option></select></div>
@@ -31,8 +30,7 @@
   </form>
   <p id="status" class="status" role="status" aria-live="polite">Preparando el experimento…</p>
   <p id="error" class="error" role="alert" hidden></p>
-  <div class="workspace-grid">
-    <div class="analysis-column">
+  <div id="analysis-content">
       <section class="chart-section" aria-labelledby="chart-heading">
         <div class="section-head"><div><h2 id="chart-heading">Validación fuera de muestra</h2><p id="range">Las predicciones se contrastarán con cierres que el modelo no vio al entrenar.</p></div><div class="field compact"><label for="chart-model">Mostrar técnica</label><select id="chart-model"><option value="linear">Regresión lineal</option><option value="tree">Árbol de decisión</option><option value="base">Último cierre</option></select></div></div>
         <div class="legend"><span><i class="actual-line"></i>Cierre observado</span><span><i class="predicted-line"></i><span id="legend-method">Regresión lineal</span></span><span class="unit" id="chart-unit"></span></div>
@@ -40,18 +38,19 @@
         <div class="chart-bottom"><p id="chart-note">Cada predicción usa solo información anterior a su fecha.</p><label class="check"><input id="show-all" type="checkbox">Ver todo el período</label></div>
         <div class="projection"><div><span>Último cierre <small id="close-date"></small></span><strong id="last-close">—</strong></div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg><div><span>Próxima sesión · <span id="projection-method">Regresión lineal</span></span><strong id="next-close">—</strong></div><p>Proyección desde el corte histórico.<br>No es una cotización en vivo.</p></div>
       </section>
-      <section class="comparison" aria-labelledby="comparison-heading"><div class="section-head"><div><h2 id="comparison-heading">El resultado, sin atajos.</h2><p>Menor error es mejor. Todas las técnicas comparten fechas y cierres de prueba.</p></div><span class="badge" id="test-count">3 bloques temporales</span></div>
+      <section class="comparison" aria-labelledby="comparison-heading"><div class="section-head"><div><h2 id="comparison-heading">Comparación de técnicas</h2><p>Menor error es mejor. Todas las técnicas comparten fechas y cierres de prueba.</p></div><span class="badge" id="test-count">3 bloques temporales</span></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de comparación de técnicas"><table><caption class="sr-only">Comparación de error y tiempo por técnica</caption><thead><tr><th scope="col">Técnica</th><th scope="col"><abbr title="Error absoluto medio">MAE</abbr></th><th scope="col"><abbr title="Raíz del error cuadrático medio">RMSE</abbr></th><th scope="col">Mejora vs. base</th><th scope="col">Tiempo</th></tr></thead><tbody id="results"><tr><td colspan="5">Calculando resultados…</td></tr></tbody></table></div>
         <p id="verdict" class="verdict">La técnica ganadora se determinará con el error medido.</p>
         <details class="methodology"><summary>Cómo se hizo esta comparación</summary><p id="protocol"></p><div class="table-wrap" tabindex="0" role="region" aria-label="Divisiones temporales"><table><caption>Fechas de entrenamiento y prueba</caption><thead><tr><th>Bloque</th><th>Último dato de entrenamiento</th><th>Período de prueba</th><th>Predicciones</th></tr></thead><tbody id="folds"></tbody></table></div><p>Los escaladores se ajustan únicamente al entrenamiento de cada bloque. No se mezclan las fechas. La línea base predice que el próximo cierre será igual al último conocido. La LSTM se reentrena con el mismo protocolo; los modelos antiguos del repositorio no se usan para producir estas métricas.</p><p>Modificar parámetros después de mirar los resultados convierte la prueba en exploración. Estos resultados no sustituyen una evaluación final independiente.</p><p id="provenance"></p><p><a href="https://scikit-learn.org/stable/common_pitfalls.html#data-leakage" target="_blank" rel="noreferrer">Referencia: evitar filtración de datos</a></p></details>
       </section>
-      <section id="invoice-section" class="invoices" hidden aria-labelledby="invoice-heading"><div class="section-head"><div><h2 id="invoice-heading">¿Cuándo pagarías esa factura?</h2><p>Un caso para pequeños importadores peruanos. Compara el costo de comprar dólares hoy o esperar.</p></div></div>
+      <section id="invoice-section" class="invoices" hidden aria-labelledby="invoice-heading"><div class="section-head"><div><h2 id="invoice-heading">Simulación de facturas</h2><p>Un caso para pequeños importadores peruanos. Compara el costo de comprar dólares hoy o esperar.</p></div></div>
         <form id="invoice-form" class="invoice-controls"><div class="field"><label for="amount">Factura en USD</label><input id="amount" type="number" min="100" max="1000000" value="10000" step="100" required></div><div class="field"><label for="deadline">Plazo en sesiones</label><input id="deadline" type="number" min="2" max="20" value="10" required></div><div class="field"><label for="spread">Costo de cambio (%)</label><input id="spread" type="number" min="0" max="5" value="0.1" step="0.05" required></div><button class="primary" id="simulate">Simular facturas</button></form>
         <p class="status" id="invoice-status" role="status">Configura una factura para comparar decisiones históricas.</p><div class="table-wrap" tabindex="0" role="region" aria-label="Resultados de facturas"><table><caption class="sr-only">Costo y ahorro por estrategia de pago</caption><thead><tr><th>Técnica</th><th>Costo medio (S/)</th><th>Ahorro vs. base (S/)</th><th>Gana / pierde / empata</th></tr></thead><tbody id="invoice-results"><tr><td colspan="4">Ejecuta una simulación para ver los resultados.</td></tr></tbody></table></div><p id="invoice-rule" class="explanation"></p><p class="explanation">Una predicción con menor error no garantiza una mejor decisión. El ahorro negativo significa que habría sido más barato comprar al inicio.</p>
       </section>
-    </div>
-    <aside class="assistant" aria-labelledby="assistant-title"><div class="assistant-heading"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 16h3l3-9 4 18 4-14 3 5h3"/></svg><div><h2 id="assistant-title">Conversa con Jarvis</h2><p id="assistant-mode">Resumen local disponible</p></div></div><p class="assistant-intro">Pregunta por los activos y entiende los resultados del laboratorio.</p><div class="prompts"><button type="button" data-prompt="Compara Nasdaq y S&P 500">Comparar dos activos</button><button type="button" data-prompt="Analiza el dólar/sol para KambIA">Explorar dólar/sol</button></div><div id="chat-history" class="chat-history" role="log" aria-label="Conversación con Jarvis" aria-live="polite"><div class="message assistant-message"><strong>Jarvis</strong><p>Elige un activo y compara las técnicas. Puedes escribirme o usar el micrófono.</p></div></div><form id="chat-form"><label for="message">Tu consulta</label><textarea id="message" rows="3" maxlength="2000" placeholder="Por ejemplo: compara Nasdaq y Dow Jones" required></textarea><div class="chat-actions"><button id="microphone" class="secondary" type="button" aria-pressed="false">Usar micrófono</button><button class="primary" id="send">Consultar</button></div><label class="check voice-option"><input id="speak" type="checkbox">Leer respuestas en voz alta</label><button type="button" id="stop-voice" class="text-button" hidden>Detener lectura</button></form><p id="chat-status" class="status" role="status"></p><p class="assistant-footnote">Groq es opcional. Sin conexión generativa, Jarvis ofrece un resumen calculado de los activos consultados.</p></aside>
   </div>
-  <footer class="page-footer"><span>Un laboratorio para aprender a evaluar modelos.</span><span>Resultados experimentales · No constituye asesoría de inversión.</span></footer>
+  <footer class="page-footer">
+    <span>Agentes Inteligentes · Equipo 07 · USIL</span>
+    <a href="https://github.com/Matheuu17/jarvis-fin-agent" target="_blank" rel="noreferrer">Ver repositorio</a>
+  </footer>
 </main>
 </body></html>

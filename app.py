@@ -12,7 +12,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request
 
-from lab import ASSETS, experiment, invoice_experiment, load_series, neural_available
+from lab import ASSETS, buy_now, experiment, invoice_experiment, load_series, neural_available
 from predictor import analizar_activo
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -50,7 +50,7 @@ def large(error):
 
 @app.get("/")
 def index():
-    return render_template("orbe.html")
+    return render_template("orbe.html", mode="orb")
 
 
 @app.get("/mercados")
@@ -156,9 +156,10 @@ TOOL = {
     },
 }
 SYSTEM = """Eres Jarvis, asistente del laboratorio financiero del Equipo 07.
-Habla en español natural. Empieza por la respuesta y usa una o dos frases,
-hasta 45 palabras. Evita presentaciones y advertencias de rutina. Menciona la
-técnica o el MAE cuando ayuden a contestar.
+Habla como en una conversación. Contesta primero lo que te preguntaron, en
+una o dos frases de hasta 35 palabras en total. Si falta el par de monedas,
+pregunta con qué moneda va a pagar. Da cifras detalladas o nombres de técnicas
+solo si te los piden.
 La única fuente de precios son los cierres históricos de Yahoo Finance,
 descargados con yfinance. Usa consultar_modelo_financiero para cifras. Conserva
 su fecha, valor y unidad. Los índices se expresan en puntos. Distingue cierre y
@@ -174,7 +175,29 @@ ASSET_ALIASES = {
     "USDPEN": r"kamb[ií]a|soles|d[oó]lar\s*/?\s*sol|usd\s*/\s*pen|usdpen|per[uú]|factura",
 }
 MARKET_DECISION = r"\b(?:compr\w*|esper\w*|pag\w*)\b"
+PURCHASE_INTENT = r"\b(?:compr\w*|esper(?:o|ar|amos|aría)|cambiar|pag(?:o|ar|aría))\b"
 MARKET_FACT = r"compar|pron[oó]stic|predic|proye|cierre|analiz|an[aá]lisis|cotiz|precio|\bmae\b"
+CURRENCY = re.compile(
+    r"\b(?:(?P<USD>d[oó]lares?|usd)|(?P<EUR>euros?|eur)|(?P<PEN>soles|sol|pen))\b",
+    re.I,
+)
+UNSUPPORTED_CURRENCY = re.compile(
+    r"\b(?:d[oó]lares?\s+(?:canadienses?|australianos?|neozelandeses?)"
+    r"|pesos?|libras?|yen(?:es)?|yuan(?:es)?|francos?|bol[ií]vares?"
+    r"|reales|real brasileño|mxn|ars|clp|cop|gbp|jpy|cny|cnh|cad|aud|nzd|chf|brl|bitcoin|btc)\b",
+    re.I,
+)
+CURRENCY_LABEL = {
+    "USD": ("dólares", "dólar"),
+    "EUR": ("euros", "euro"),
+    "PEN": ("soles", "sol"),
+}
+CURRENCY_PAIRS = {
+    ("USD", "PEN"): ("USDPEN", False),
+    ("PEN", "USD"): ("USDPEN", True),
+    ("EUR", "USD"): ("EURUSD", False),
+    ("USD", "EUR"): ("EURUSD", True),
+}
 MONTHS = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
     "septiembre", "octubre", "noviembre", "diciembre",
@@ -184,6 +207,102 @@ MONTHS = (
 def display_date(value):
     day = date.fromisoformat(value)
     return f"{day.day} de {MONTHS[day.month - 1]} de {day.year}"
+
+
+def currency_purchase(message, history, method, window, depth):
+    text = message.strip(" \t\n.,¡!¿?")
+    if re.match(r"^(?:a cu[aá]nto|cu[aá]nto (?:cuesta|sale|pagar[ií]a)|precio)\b", text, re.I):
+        return None
+    explain = re.fullmatch(r"(?:y\s+)?por qu[eé]", text, re.I)
+    previous = [
+        item["content"][:2000] for item in history[-6:]
+        if isinstance(item, dict) and item.get("role") == "user"
+        and isinstance(item.get("content"), str)
+    ]
+    if explain and previous:
+        text = previous[-1].strip(" \t\n.,¡!¿?")
+        if re.match(r"^(?:con|en|pagando en) ", text, re.I) and len(previous) > 1:
+            text = f"{previous[-2]} {text}"
+    elif re.match(r"^(?:con|en|pagando en) ", text, re.I) and previous:
+        if re.search(PURCHASE_INTENT, previous[-1], re.I):
+            text = f"{previous[-1].rstrip('?! ')} {text}"
+    if not re.search(PURCHASE_INTENT, text, re.I):
+        return None
+    if UNSUPPORTED_CURRENCY.search(text):
+        return local_response("Tengo datos para dólar/sol y euro/dólar. ¿Te sirve alguno de esos pares?")
+
+    tokens = list(CURRENCY.finditer(text))
+    if not tokens and previous and re.match(r"^(?:y\b|entonces\b|mejor\b|me esper|espero\b)", text, re.I):
+        recent = previous[-1]
+        if re.match(r"^(?:con|en|pagando en) ", recent, re.I) and len(previous) > 1:
+            recent = f"{previous[-2]} {recent}"
+        tokens = list(CURRENCY.finditer(recent))
+        if tokens:
+            text = recent
+    if not tokens:
+        if re.search(r"\bfacturas?\b|kamb[ií]a", text, re.I):
+            target, payment = "USD", "PEN"
+        elif mentioned_assets(text) or not re.search(r"moneda|compr|esper", text, re.I):
+            return None
+        else:
+            return local_response("¿Qué moneda quieres comprar y con cuál vas a pagar?")
+    else:
+        if len({token.lastgroup for token in tokens}) > 2:
+            return local_response("¿Qué moneda quieres comprar y con cuál vas a pagar?")
+        if len(tokens) > 1 and re.fullmatch(
+            r"\s+o\s+", text[tokens[0].end():tokens[1].start()], re.I
+        ):
+            return local_response("¿Con cuál de esas monedas quieres empezar y con qué vas a pagar?")
+        buy_prefix = re.search(r"\bcompr\w*\s+(?:(?:el|los|la|unos|más)\s+)?", text, re.I)
+        purchase = CURRENCY.match(text, buy_prefix.end()) if buy_prefix else None
+        target = (purchase or tokens[0]).lastgroup
+        pay_prefix = re.search(r"\b(?:con|pagando en|usando)\s+", text, re.I)
+        funds = CURRENCY.match(text, pay_prefix.end()) if pay_prefix else None
+        payment = funds.lastgroup if funds else next(
+            (token.lastgroup for token in tokens if token.lastgroup != target), None
+        )
+        if payment == target:
+            return local_response("Ya estás usando esa moneda. ¿Qué moneda quieres recibir a cambio?")
+        if not purchase and payment and re.search(r"\bcambiar\b", text, re.I) and re.fullmatch(
+            r"\s+(?:a|por)\s+(?:(?:el|los|la|unos)\s+)?",
+            text[tokens[0].end():tokens[1].start()],
+            re.I,
+        ):
+            target, payment = payment, target
+        if payment is None and target != "USD":
+            return local_response(f"¿Con qué moneda vas a comprar {CURRENCY_LABEL[target][0]}?")
+        payment = payment or "PEN"
+
+    pair = CURRENCY_PAIRS.get((target, payment))
+    if not pair:
+        return local_response(
+            f"Me faltan datos para comprar {CURRENCY_LABEL[target][0]} con {CURRENCY_LABEL[payment][0]}. "
+            "Puedo revisar dólar/sol o euro/dólar."
+        )
+    asset_id, inverse = pair
+    asset = analizar_activo(asset_id, method=method, window=window, depth=depth)
+    close, forecast = asset["ultimo_cierre"], asset["proyeccion"]
+    if inverse:
+        close, forecast = forecast, close
+    buy = buy_now(forecast, close)
+    action = "comprado" if buy else "esperado para comprar"
+    movement = "subiera" if forecast > close else "bajara"
+    reason = (
+        "Se esperaba que el tipo de cambio siguiera igual."
+        if forecast == close
+        else f"Se esperaba que el {CURRENCY_LABEL[target][1]} {movement} frente al {CURRENCY_LABEL[payment][1]}."
+    )
+    cutoff = display_date(asset["fecha_datos"])
+    reply = f"Habría {action} {CURRENCY_LABEL[target][0]} en la simulación del {cutoff}. {reason}"
+    if explain:
+        reply = f"{reason} Era la estimación para la siguiente sesión al {cutoff}."
+    if re.search(r"\b(?:hoy|ahora|mañana|esta semana|este mes)\b", message, re.I):
+        reply += " Para decidir hoy, hace falta una cotización actual."
+    asset["decision_compra"] = {
+        "accion": "Comprar" if buy else "Esperar",
+        "moneda": CURRENCY_LABEL[target][0],
+    }
+    return local_response(reply, [asset])
 
 
 def quick_reply(message, asset):
@@ -270,9 +389,6 @@ def market_reply(message, assets):
     cutoff = display_date(asset["fecha_datos"])
     close = market_value(asset, "ultimo_cierre")
     forecast = market_value(asset, "proyeccion")
-    if "decision_kambia" in asset and re.search(MARKET_DECISION, message, re.I):
-        action = "habría esperado" if asset["decision_kambia"] == "Esperar" else "habría comprado"
-        return f"Al {cutoff}, KambIA {action}. El cierre fue {close} y la proyección para la siguiente sesión era {forecast}."
     closing = f"{asset['activo']} cerró en {close} el {cutoff}."
     if re.search(r"cierre|precio", message, re.I) and not re.search(r"proye|predic|pron[oó]stic", message, re.I):
         return closing
@@ -304,7 +420,7 @@ def offline_reply(message, asset, method, window=20, depth=4):
         analizar_activo(key, method=method, window=window, depth=depth) for key in ids
     ]
     reply = market_reply(message, assets) if assets else (
-        "Puedo comparar activos o simular cuándo comprar dólares para una factura. ¿Qué quieres revisar?"
+        "Puedo comparar activos o ayudarte a revisar cuándo comprar una moneda. ¿Qué quieres consultar?"
     )
     return local_response(reply, assets)
 
@@ -332,19 +448,19 @@ def chat():
         or not 2 <= depth <= 8
     ):
         raise ValueError("Ventana o profundidad no válida.")
-    if not isinstance(data.get("history", []), list):
+    history = data.get("history", [])
+    if not isinstance(history, list):
         raise ValueError("El historial debe ser una lista.")
     if method == "lstm" and not neural_available():
         raise ValueError("LSTM requiere el extra neural (PyTorch).")
+    if purchase := currency_purchase(message, history, method, window, depth):
+        return jsonify(purchase)
     if reply := quick_reply(message, asset):
         return jsonify(local_response(reply))
 
     ids = mentioned_assets(message)
     explanation = re.search(r"por qu[eé]|explica|qu[eé] significa|qu[eé] es", message, re.I)
-    if ids and not explanation and (
-        re.search(MARKET_FACT, message, re.I)
-        or ("USDPEN" in ids and re.search(MARKET_DECISION, message, re.I))
-    ):
+    if ids and not explanation and re.search(MARKET_FACT, message, re.I):
         return jsonify(offline_reply(message, asset, method, window, depth))
 
     key = os.getenv("GROQ_API_KEY", "").strip()
@@ -361,7 +477,6 @@ def chat():
                 + f" Activo seleccionado: {asset}; técnica seleccionada: {method}.",
             }
         ]
-        history = data.get("history", [])
         for item in history[-6:]:
             if (
                 isinstance(item, dict)
@@ -387,7 +502,7 @@ def chat():
                 reply = (msg.content or "").strip()
                 if not reply:
                     raise RuntimeError("Groq devolvió una respuesta vacía.")
-                if len(reply.split()) > 48:
+                if len(reply.split()) > 38:
                     if collected:
                         assets = list(collected.values())
                         return jsonify(local_response(market_reply(message, assets), assets))

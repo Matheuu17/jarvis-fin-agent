@@ -1,0 +1,119 @@
+:root {
+  color-scheme: dark;
+  --bg: #090e16;
+  --surface: #101824;
+  --raised: #152132;
+  --line: #2b3b50;
+  --text: #e9f0f8;
+  --muted: #a4b3c7;
+  --accent: #8fd3ff;
+  --positive: #70dfad;
+  --negative: #ff9ba5;
+  --sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100svh;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.55 var(--sans);
+}
+
+.page-shell {
+  width: 100%;
+  max-width: 1520px;
+  margin-inline: auto;
+  padding-inline: clamp(16px, 4vw, 36px);
+}
+
+.site-header {
+  background: #0c131e;
+  border-bottom: 1px solid var(--line);
+}
+
+.site-header-inner {
+  min-height: 66px;
+  display: flex;
+  align-items: center;
+  gap: clamp(20px, 4vw, 48px);
+}
+
+.site-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text);
+  font-size: 1.05rem;
+  font-weight: 750;
+  letter-spacing: .17em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.site-brand svg {
+  width: 30px;
+  height: 30px;
+  color: var(--accent);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.site-nav a {
+  padding: 8px 13px;
+  min-height: 40px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: .9rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.site-nav a:hover { color: var(--text); background: var(--surface); }
+
+.site-nav a[aria-current="page"] {
+  color: var(--accent);
+  background: #152a3b;
+  border-color: #365b76;
+}
+
+.site-header a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.skip {
+  position: fixed;
+  inset: 8px auto auto 8px;
+  z-index: 5;
+  padding: 8px 12px;
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.skip:not(:focus) {
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  padding: 0;
+}
+
+@media (max-width: 390px) {
+  .site-header-inner { gap: 5px 14px; flex-wrap: wrap; padding-block: 8px; }
+  .site-nav { gap: 3px; }
+  .site-nav a { padding-inline: 9px; }
+}

@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let result=null, applied=null, chatHistory=[],recognition=null, busy=false;
+let result=null, applied=null, busy=false;
 const fmt=formatMarketNumber;
 const date=s=>new Intl.DateTimeFormat('es-PE',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(s+'T12:00:00Z'));
 const elem=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(className)e.className=className;return e;};
@@ -27,13 +27,15 @@ async function setMode(next) {
  $('market-mode').removeAttribute('aria-current');
  $('kambia-mode').removeAttribute('aria-current');
  $(isKambia ? 'kambia-mode' : 'market-mode').setAttribute('aria-current', 'page');
- $('breadcrumb').textContent = isKambia ? 'Jarvis / KambIA' : 'Jarvis / Mercados';
- $('page-title').textContent = isKambia ? 'Una factura. Distintas decisiones.' : 'Pon a prueba la predicción.';
+ $('page-title').textContent = isKambia ? 'KambIA' : 'Mercados';
  $('page-description').textContent = isKambia
-  ? 'Explora el dólar/sol y mide cómo una predicción cambia el costo de pagar a un proveedor.'
-  : 'Compara técnicas con los mismos datos. Descubre cuánto aportan frente al último cierre.';
+  ? 'Simula el pago de una factura en dólares.'
+  : 'Compara pronósticos con los mismos datos históricos.';
  $('asset').value = isKambia ? 'USDPEN' : 'IXIC';
  $('asset').disabled = isKambia;
+ const invoices = $('invoice-section');
+ if (isKambia) $('experiment-form').before(invoices);
+ else $('analysis-content').append(invoices);
  await run();
 }
 for (const mode of ['market', 'kambia']) {
@@ -53,11 +55,19 @@ window.addEventListener('popstate', () => {
 $('experiment-form').addEventListener('submit',run);$('chart-model').addEventListener('change',drawChart);$('show-all').addEventListener('change',drawChart);$('experiment-form').addEventListener('change',()=>{$('status').textContent='Configuración modificada. Pulsa «Comparar técnicas» para aplicar los cambios.';});
 $('invoice-form').addEventListener('submit',async e=>{e.preventDefault();if(!result||result.asset!=='USDPEN'||busy)return;$('simulate').disabled=true;$('invoice-status').textContent='Simulando facturas sobre los datos de prueba…';try{const r=await post('/api/invoices',{...applied,amount:Number($('amount').value),deadline:Number($('deadline').value),spread_pct:Number($('spread').value)});$('invoice-results').replaceChildren();for(const row of r.rows){const tr=elem('tr');tr.append(elem('td',row.name),elem('td',fmt(row.mean_cost_pen)),elem('td',fmt(row.mean_savings_pen),row.mean_savings_pen>0?'positive':row.mean_savings_pen<0?'negative':''),elem('td',`${row.wins} / ${row.losses} / ${row.ties}`));$('invoice-results').append(tr);}$('invoice-status').textContent=`${r.count} facturas sin solapamiento · US$ ${fmt(r.amount)} · Plazo: ${r.deadline} sesiones.`;$('invoice-rule').textContent=r.rule;}catch(error){$('invoice-status').textContent=error.message;}finally{$('simulate').disabled=false;}});
 $('export').addEventListener('click',async()=>{if(!applied)return;try{const response=await fetch('/api/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(applied)});if(!response.ok)throw new Error('No se pudieron exportar los resultados.');const url=URL.createObjectURL(await response.blob());const a=elem('a');a.href=url;a.download=`jarvis-${result.asset}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){showError(e.message);}});
-function message(role,text){const box=elem('div',undefined,`message ${role}-message`);box.append(elem('strong',role==='user'?'Tú':'Jarvis'),elem('p',text));$('chat-history').append(box);$('chat-history').scrollTop=$('chat-history').scrollHeight;}
-$('chat-form').addEventListener('submit',async e=>{e.preventDefault();const text=$('message').value.trim();if(!text||$('send').disabled)return;$('send').disabled=true;$('chat-status').textContent='Jarvis está consultando los resultados…';message('user',text);try{const data=await post('/api/chat',{message:text,asset:applied?.asset||$('asset').value,method:$('chart-model').value,window:applied?.window||20,depth:applied?.depth||4,history:chatHistory.slice(-6)});message('assistant',data.reply);chatHistory.push({role:'user',content:text},{role:'assistant',content:data.reply});$('message').value='';$('chat-status').textContent=data.notice||'Respuesta completada.';$('assistant-mode').textContent=data.mode==='groq'?'Explicación con Groq':'Resumen calculado localmente';if($('speak').checked&&'speechSynthesis'in window){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(data.reply);u.lang='es-PE';u.rate=1;$('stop-voice').hidden=false;u.onend=()=>{$('stop-voice').hidden=true;};u.onerror=u.onend;speechSynthesis.speak(u);}}catch(error){$('chat-status').textContent=error.message;}finally{$('send').disabled=false;}});
-document.querySelectorAll('[data-prompt]').forEach(button=>button.addEventListener('click',()=>{$('message').value=button.dataset.prompt;$('message').focus();}));$('stop-voice').addEventListener('click',()=>{speechSynthesis.cancel();$('stop-voice').hidden=true;});$('speak').addEventListener('change',()=>{if(!$('speak').checked&&'speechSynthesis'in window){speechSynthesis.cancel();$('stop-voice').hidden=true;}});
-const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
-if(SpeechRecognition){recognition=new SpeechRecognition();recognition.lang='es-PE';recognition.interimResults=false;recognition.continuous=false;recognition.onresult=e=>{$('message').value=e.results[0][0].transcript;$('message').focus();$('chat-status').textContent='Revisa la transcripción y pulsa «Consultar».';};recognition.onerror=e=>{$('chat-status').textContent=e.error==='not-allowed'?'No se permitió el micrófono. Puedes escribir tu consulta.':'No se pudo transcribir. Reintenta o escribe tu consulta.';};recognition.onend=()=>{$('microphone').setAttribute('aria-pressed','false');$('microphone').textContent='Usar micrófono';};$('microphone').addEventListener('click',()=>{if($('microphone').getAttribute('aria-pressed')==='true'){recognition.stop();return;}try{recognition.start();$('microphone').setAttribute('aria-pressed','true');$('microphone').textContent='Detener escucha';$('chat-status').textContent='Escuchando. Di tu consulta.';}catch(e){$('chat-status').textContent='El micrófono no está disponible. Puedes escribir tu consulta.';}});}else{$('microphone').disabled=true;$('microphone').textContent='Voz no disponible';$('chat-status').textContent='Este navegador no admite dictado. Usa el campo de texto.';}
-(async()=>{try{const config=await fetch('/api/config').then(r=>r.json());$('assistant-mode').textContent=config.groq_available?'Groq configurado':'Resumen calculado localmente';if(!config.neural_available){$('neural').disabled=true;$('neural-hint').textContent='Requiere PyTorch en el servidor';}}catch(e){$('assistant-mode').textContent='Conectando con el servidor…';}await setMode(document.body.dataset.mode);})();
+async function initialize() {
+ try {
+  const response = await fetch('/api/config');
+  const config = await response.json();
+  if (!config.neural_available) {
+   $('neural').disabled = true;
+   $('neural-hint').textContent = 'Requiere PyTorch en el servidor';
+  }
+ } catch {
+  $('neural-hint').textContent = 'Comprueba la conexión para usar LSTM';
+ }
+ await setMode(document.body.dataset.mode);
+}
+void initialize();
 
 let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(drawChart,150);});

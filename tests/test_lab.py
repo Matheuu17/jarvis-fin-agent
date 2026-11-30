@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from app import app
-from lab import experiment, folds, invoice_experiment, sequences, snapshot_sha256
+from app import app, display_date
+from lab import experiment, folds, invoice_experiment, load_series, sequences, snapshot_sha256
 
 
 def test_features_precede_targets():
@@ -155,14 +155,17 @@ def test_workspace_routes(path, content):
     )
 
 
-@pytest.mark.parametrize("message", ["¡Hola, Jarvis!", "¿Qué puedes hacer?"])
-def test_local_small_talk_avoids_market_calculation(monkeypatch, message):
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [("¡Hola, Jarvis!", "¡Hola!"), ("¿Qué puedes hacer?", "Puedo comparar activos")],
+)
+def test_local_small_talk_avoids_market_calculation(monkeypatch, message, expected):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     response = app.test_client().post("/api/chat", json={"message": message})
     assert response.status_code == 200
     assert response.json["tool_used"] is False
     assert response.json["market_data"] == []
-    assert "KambIA" in response.json["reply"]
+    assert response.json["reply"].startswith(expected)
 
 
 def test_chat_kambia_uses_evaluated_projection(monkeypatch):
@@ -178,7 +181,7 @@ def test_chat_kambia_uses_evaluated_projection(monkeypatch):
     assert asset["activo_id"] == "USDPEN"
     assert asset["tecnica_id"] == "linear"
     assert asset["decision_kambia"] == expected
-    assert expected in response.json["reply"]
+    assert ("habría esperado" if expected == "Esperar" else "habría comprado") in response.json["reply"]
 
 
 @pytest.mark.parametrize(
@@ -205,7 +208,7 @@ def test_chat_falls_back_when_groq_fails(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setattr("groq.Groq", unavailable)
     response = app.test_client().post(
-        "/api/chat", json={"message": "Compara Nasdaq y S&P 500"}
+        "/api/chat", json={"message": "¿Por qué se mueven distinto Nasdaq y S&P 500?"}
     )
     assert response.status_code == 200
     assert response.json["mode"] == "local"
@@ -252,8 +255,78 @@ def test_groq_can_explain_the_kambia_tool_result(monkeypatch):
         ),
     )
     response = app.test_client().post(
-        "/api/chat", json={"message": "¿Compro dólares o espero?"}
+        "/api/chat", json={"message": "¿Por qué KambIA dice esperar para esta factura?"}
     )
     assert response.status_code == 200
     assert response.json["mode"] == "groq"
     assert response.json["reply"] == response.json["market_data"][0]["decision_kambia"]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("¿A cuánto está el dólar ahora mismo en el mercado?", "Solo tengo cierres históricos"),
+        ("¿A cuánto está el dólar hoy?", "Solo tengo cierres históricos"),
+        ("Dólar hoy", "Solo tengo cierres históricos"),
+        ("¿De dónde salen tus datos?", "descargados con yfinance"),
+        ("¿Usas Bloomberg?", "Yahoo Finance"),
+    ],
+)
+def test_source_and_live_questions_are_grounded_before_groq(monkeypatch, message, expected):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    response = app.test_client().post("/api/chat", json={"message": message})
+    assert response.status_code == 200
+    assert expected in response.json["reply"]
+    asset = "USDPEN" if "dólar" in message.lower() else "IXIC"
+    assert display_date(load_series(asset)[2]["last_date"]) in response.json["reply"]
+    assert response.json["market_data"] == []
+    assert response.json["mode"] == "local"
+
+
+def test_direct_comparison_keeps_real_units_and_short_text(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    response = app.test_client().post(
+        "/api/chat", json={"message": "Compara Nasdaq y S&P 500"}
+    )
+    assert response.status_code == 200
+    assert response.json["mode"] == "local"
+    assert len(response.json["reply"].split()) <= 48
+    assert response.json["reply"].count("puntos") == 2
+    assert "USD" not in response.json["reply"]
+    assert {a["activo_id"] for a in response.json["market_data"]} == {"IXIC", "GSPC"}
+
+
+def test_historical_dollar_close_uses_usdpen_not_the_selected_index(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    response = app.test_client().post(
+        "/api/chat", json={"message": "¿Cuál fue el último cierre del dólar?"}
+    )
+    (asset,) = response.json["market_data"]
+    assert asset["activo_id"] == "USDPEN"
+    assert f"S/ {asset['ultimo_cierre']:.4f} por dólar" in response.json["reply"]
+    assert "estimación" not in response.json["reply"]
+
+
+def test_chat_only_mentions_mae_when_requested(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    response = app.test_client().post(
+        "/api/chat", json={"message": "¿Cuál fue el MAE para el Nasdaq?"}
+    )
+    (asset,) = response.json["market_data"]
+    assert f"MAE de {asset['mae_prueba']:.2f} puntos" in response.json["reply"]
+
+
+def test_groq_long_answer_has_a_short_fallback(monkeypatch):
+    reply = SimpleNamespace(content="palabra " * 60, tool_calls=None)
+    completion = SimpleNamespace(choices=[SimpleNamespace(message=reply)])
+    completions = SimpleNamespace(create=lambda **kwargs: completion)
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "groq.Groq", lambda **kwargs: SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    )
+    response = app.test_client().post(
+        "/api/chat", json={"message": "¿Qué puedes hacer?"}
+    )
+    assert response.status_code == 200
+    assert response.json["mode"] == "local"
+    assert len(response.json["reply"].split()) <= 48

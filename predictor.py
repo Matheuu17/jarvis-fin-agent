@@ -30,6 +30,7 @@ def analizar_activo(
         if variation < -umbral_pct
         else "ESTABLE",
         "decimales": r["decimals"],
+        "unidad": r["unit"],
         "fecha_datos": r["as_of"],
         "tecnica": row["name"],
         "tecnica_id": method,

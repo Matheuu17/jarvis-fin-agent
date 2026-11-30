@@ -1,0 +1,57 @@
+{
+  "IXIC": {
+    "source": "Yahoo Finance, descarga con yfinance; Close sin ajuste",
+    "ticker": "^IXIC",
+    "url": "https://finance.yahoo.com/quote/^IXIC/history/",
+    "retrieved_at": "2026-11-30T00:44:19.265171+00:00",
+    "first_date": "2024-11-29",
+    "last_date": "2026-11-27",
+    "cutoff_policy": "Solo lunes a viernes, anteriores al día de descarga en America/Lima; se excluyen sesiones parciales",
+    "rows": 500,
+    "sha256": "6840ab65dd95748ed0f8a41b5504e3565354c32c8446e02cb61c202342ff4350"
+  },
+  "GSPC": {
+    "source": "Yahoo Finance, descarga con yfinance; Close sin ajuste",
+    "ticker": "^GSPC",
+    "url": "https://finance.yahoo.com/quote/^GSPC/history/",
+    "retrieved_at": "2026-11-30T00:44:19.775206+00:00",
+    "first_date": "2024-11-29",
+    "last_date": "2026-11-27",
+    "cutoff_policy": "Solo lunes a viernes, anteriores al día de descarga en America/Lima; se excluyen sesiones parciales",
+    "rows": 500,
+    "sha256": "9d7daec6f6e42bba15b09c5449c9bce90de3c1b830e6392f9d462b248150bd4f"
+  },
+  "DJI": {
+    "source": "Yahoo Finance, descarga con yfinance; Close sin ajuste",
+    "ticker": "^DJI",
+    "url": "https://finance.yahoo.com/quote/^DJI/history/",
+    "retrieved_at": "2026-11-30T00:44:20.277645+00:00",
+    "first_date": "2024-11-29",
+    "last_date": "2026-11-27",
+    "cutoff_policy": "Solo lunes a viernes, anteriores al día de descarga en America/Lima; se excluyen sesiones parciales",
+    "rows": 500,
+    "sha256": "eba2f12d4d3415b482b1bf5752ad1599c5466cc64cc399240392e3718802352b"
+  },
+  "EURUSD": {
+    "source": "Yahoo Finance, descarga con yfinance; Close sin ajuste",
+    "ticker": "EURUSD=X",
+    "url": "https://finance.yahoo.com/quote/EURUSD=X/history/",
+    "retrieved_at": "2026-11-30T00:44:20.781350+00:00",
+    "first_date": "2024-12-02",
+    "last_date": "2026-11-27",
+    "cutoff_policy": "Solo lunes a viernes, anteriores al día de descarga en America/Lima; se excluyen sesiones parciales",
+    "rows": 515,
+    "sha256": "eee188c369593128f0912bf4a1092f15bfc336bf7bfdbcbe0d58daca0f443aa1"
+  },
+  "USDPEN": {
+    "source": "Yahoo Finance, descarga con yfinance; Close sin ajuste",
+    "ticker": "PEN=X",
+    "url": "https://finance.yahoo.com/quote/PEN=X/history/",
+    "retrieved_at": "2026-11-30T00:44:21.420033+00:00",
+    "first_date": "2024-12-02",
+    "last_date": "2026-11-27",
+    "cutoff_policy": "Solo lunes a viernes, anteriores al día de descarga en America/Lima; se excluyen sesiones parciales",
+    "rows": 515,
+    "sha256": "dd4451abeabe41a83f3d504ca312e485826cb1a7090ca622395dbec9690cac63"
+  }
+}

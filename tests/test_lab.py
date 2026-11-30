@@ -1,0 +1,128 @@
+import numpy as np
+import pytest
+
+from app import app
+from lab import experiment, folds, invoice_experiment, sequences
+
+
+def test_features_precede_targets():
+    x, y = sequences(np.arange(80.0), 10)
+    assert np.all(x[:, -1] + 1 == y)
+    for train, test in folds(len(y)):
+        assert train[-1] < test[0]
+    indices = np.concatenate([test for _, test in folds(len(y))])
+    assert len(np.unique(indices)) == len(indices)
+
+
+def test_metrics_agree_with_published_predictions():
+    r = experiment("USDPEN", 10, 4)
+    assert len(r["points"]) == r["test_n"]
+    for row in r["rows"]:
+        residual = np.array([p["actual"] - p[row["id"]] for p in r["points"]])
+        assert row["mae"] == pytest.approx(abs(residual).mean())
+        assert row["rmse"] == pytest.approx(np.sqrt((residual**2).mean()))
+    for fold in r["folds"]:
+        assert fold["train_end"] < fold["test_start"]
+    assert r["winner"] == min(r["rows"], key=lambda row: row["mae"])["id"]
+
+
+def test_future_changes_cannot_modify_earlier_predictions():
+    from lab import model_for
+
+    values = 100 + np.sin(np.arange(240) / 8) + np.arange(240) * 0.1
+    changed = values.copy()
+    changed[200:] += 1000
+    x, y = sequences(values, 10)
+    xc, yc = sequences(changed, 10)
+    for key in ["linear", "tree"]:
+        m = model_for(key, 4).fit(x[:150], y[:150])
+        mc = model_for(key, 4).fit(xc[:150], yc[:150])
+        np.testing.assert_allclose(m.predict(x[150:180]), mc.predict(xc[150:180]))
+
+
+def test_invoice_base_and_deadlines():
+    r = experiment("USDPEN", 10, 4)
+    inv = invoice_experiment(r, 10000, 10, 0.1)
+    assert inv["count"] > 5
+    for row in inv["rows"]:
+        assert row["wins"] + row["losses"] + row["ties"] == inv["count"]
+    assert inv["rows"][0]["mean_savings_pen"] == 0
+    for i in inv["invoices"]:
+        assert i["decisions"]["base"]["date"] == i["start"]
+        for decision in i["decisions"].values():
+            assert i["start"] <= decision["date"] <= i["due"]
+    for first, second in zip(inv["invoices"], inv["invoices"][1:]):
+        assert first["due"] < second["start"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        [],
+        {"asset": []},
+        {"asset": "OTHER"},
+        {"window": -1},
+        {"depth": True},
+        {"include_lstm": "false"},
+    ],
+)
+def test_api_rejects_invalid_input(payload):
+    client = app.test_client()
+    assert client.post("/api/experiment", json=payload).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": ""},
+        {"message": 23},
+        {"message": "a" * 2001},
+        {"message": "hola", "asset": "missing"},
+    ],
+)
+def test_chat_rejects_invalid_input(payload):
+    assert app.test_client().post("/api/chat", json=payload).status_code == 400
+
+
+def test_chat_without_key_returns_every_asset(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = app.test_client().post(
+        "/api/chat", json={"message": "Compara Nasdaq y S&P 500"}
+    )
+    assert response.status_code == 200
+    r = response.json
+    assert {x["activo_id"] for x in r["market_data"]} == {"IXIC", "GSPC"}
+    assert r["mode"] == "local"
+
+
+def test_csv_matches_configuration():
+    r = app.test_client().post(
+        "/api/export", json={"asset": "USDPEN", "window": 10, "depth": 2}
+    )
+    assert r.status_code == 200
+    text = r.get_data(as_text=True)
+    assert "USDPEN" in text and "Regresión lineal" in text
+    assert ",10,2," in text
+
+
+def test_stored_snapshot_integrity():
+    from lab import ASSETS, load_series
+
+    for key in ASSETS:
+        dates, values, meta = load_series(key)
+        assert len(dates) == len(values) == meta["rows"]
+        assert dates[-1] == meta["last_date"]
+
+
+def test_chat_uses_selected_experiment(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = app.test_client().post(
+        "/api/chat",
+        json={"message": "Nasdaq", "window": 5, "depth": 2, "method": "tree"},
+    )
+    r = experiment("IXIC", 5, 2)
+    tree = next(row for row in r["rows"] if row["id"] == "tree")
+    assert response.status_code == 200
+    assert response.json["market_data"][0]["proyeccion"] == tree["next_close"]
+    assert response.json["market_data"][0]["mae_prueba"] == tree["mae"]

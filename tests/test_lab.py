@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from app import app
-from lab import experiment, folds, invoice_experiment, sequences
+from lab import experiment, folds, invoice_experiment, sequences, snapshot_sha256
 
 
 def test_features_precede_targets():
@@ -12,6 +12,12 @@ def test_features_precede_targets():
         assert train[-1] < test[0]
     indices = np.concatenate([test for _, test in folds(len(y))])
     assert len(np.unique(indices)) == len(indices)
+
+
+def test_snapshot_hash_is_line_ending_independent():
+    content = b"date,close\n2026-11-27,123.45\n"
+    windows_content = content.replace(b"\n", b"\r\n")
+    assert snapshot_sha256(windows_content) == snapshot_sha256(content)
 
 
 def test_metrics_agree_with_published_predictions():

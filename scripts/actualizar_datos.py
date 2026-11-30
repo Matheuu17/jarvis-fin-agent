@@ -44,7 +44,9 @@ for key, ticker in TICKERS.items():
         "last_date": out.date.iloc[-1],
         "cutoff_policy": "Solo lunes a viernes, anteriores al día de descarga en America/Lima; se excluyen sesiones parciales",
         "rows": len(out),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "sha256": hashlib.sha256(
+            path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest(),
     }
     print(key, len(out), out.date.iloc[-1], flush=True)
 (ROOT / "data/manifest.json").write_text(

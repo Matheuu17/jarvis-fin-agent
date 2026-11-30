@@ -65,7 +65,7 @@ def load_series(asset):
     if not dates.is_monotonic_increasing or dates.duplicated().any():
         raise ValueError("Las fechas deben estar ordenadas y no repetirse.")
     meta = json.loads((ROOT / "data/manifest.json").read_text())[asset]
-    if hashlib.sha256(p.read_bytes()).hexdigest() != meta["sha256"]:
+    if snapshot_sha256(p.read_bytes()) != meta["sha256"]:
         raise ValueError(
             "El histórico cambió: actualiza su manifiesto antes de evaluar."
         )
@@ -85,6 +85,11 @@ def folds(n):
         (np.arange(end), np.arange(end, next_end))
         for end, next_end in zip(edges[:-1], edges[1:])
     ]
+
+
+def snapshot_sha256(content: bytes) -> str:
+    normalized = content.replace(b"\r\n", b"\n")
+    return hashlib.sha256(normalized).hexdigest()
 
 
 class NeuralModel:

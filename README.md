@@ -20,12 +20,16 @@ No se garantiza que gane la misma técnica con otro período. Modificar parámet
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -r requirements-neural.txt  # requirements.txt omite la LSTM
+python -m pip install -r requirements.txt
 python app.py
 ```
 
-Abrir http://127.0.0.1:5057. Comparación y resumen local funcionan sin claves. Para conversación generativa, copiar `.env.example` a `.env` y configurar `GROQ_API_KEY`. Nunca subir la clave. Dictado sujeto al soporte y permiso del navegador. Pruebas: instalar `requirements-dev.txt` y ejecutar `python -m pytest -q`. Notebook: `main.ipynb`. Actualizar capturas: `python scripts/actualizar_datos.py` y reiniciar el servidor.
+Abre http://127.0.0.1:5057. El **Orbe** acepta texto o voz y muestra los gráficos de los activos consultados. Pulsa el orbe para dictar una consulta o activa «Jarvis» para usar esa palabra de activación. El micrófono requiere permiso y un navegador compatible. La respuesta se lee en voz alta por defecto y se puede silenciar. **Mercados** conserva la comparación y la descarga CSV. **KambIA** simula facturas en USD. La decisión «comprar hoy» o «esperar» del orbe se refiere al corte histórico de los datos.
 
-**Demo pública:** pendiente de despliegue; `Procfile` preparado para Gunicorn. La URL local no reemplaza el enlace público de la rúbrica.
+Las comparaciones y el chat en modo local funcionan sin claves. Para conversación generativa, copia `.env.example` a `.env` y configura `GROQ_API_KEY`. `GROQ_MODEL` permite cambiar el modelo. El valor por defecto es `openai/gpt-oss-120b`. Si Groq falla, se usa el modo local. Mantén la clave fuera del repositorio.
+
+Instala `requirements-neural.txt` para habilitar PyTorch y la LSTM. Las pruebas se ejecutan con `python -m pip install -r requirements-dev.txt` y `python -m pytest -q`. El notebook está en `main.ipynb`. Para actualizar las capturas, ejecuta `python scripts/actualizar_datos.py` y reinicia el servidor.
+
+**Vercel.** Esta integración se preparó en una rama local. El [enlace público](https://jarvis-fin-agent.vercel.app) pasó de HTTP 500 a HTTP 404 (`DEPLOYMENT_NOT_FOUND`) durante la revisión del 30/11/2026. Flask arranca desde `app.py` con `requirements.txt` y puede funcionar sin Groq ni PyTorch. Si se despliega esta rama, comprueba primero `/api/config` y el chat en modo local. Para usar Groq, configura la clave del lado del servidor y verifica una consulta que llame a la herramienta. LSTM se prueba en local con el extra neural.
 
 **IA y roles.** Matías Alcalá: repositorio y versión inicial de Jarvis/LSTM ([commit original](https://github.com/Matheuu17/jarvis-fin-agent/commit/caabcbdaae6f3cd694968adff5ce28f8a1f7db01)). Omar Jean Piere Morales: esta revisión con asistencia de OpenAI Codex (evaluación, simulador, interfaz, pruebas y documentación), pendiente de revisión humana del equipo. Fabián Maquen: completar con su aporte y commits reales en esta versión; no se le atribuyen cambios aún no realizados. El equipo debe comprender todo el código que presente. [Guion y pendientes](docs/REVISION_ENTREGA.md).

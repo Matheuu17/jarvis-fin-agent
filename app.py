@@ -1,7 +1,6 @@
 """Jarvis: experiments work offline; Groq is an optional explanation layer."""
 
 import csv
-import importlib.util
 import io
 import json
 import logging
@@ -12,13 +11,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request
 
-from lab import ASSETS, experiment, invoice_experiment
+from lab import ASSETS, experiment, invoice_experiment, neural_available
 from predictor import analizar_activo
 
 load_dotenv(Path(__file__).with_name(".env"))
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 24 * 1024
 logger = logging.getLogger(__name__)
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 
 def body():
@@ -49,16 +49,23 @@ def large(error):
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("orbe.html")
+
+
+@app.get("/mercados")
+@app.get("/kambia")
+def dashboard():
+    mode = "kambia" if request.path == "/kambia" else "market"
+    return render_template("index.html", mode=mode)
 
 
 @app.get("/api/config")
 def config():
     return jsonify(
         assets=ASSETS,
-        groq_available=bool(os.getenv("GROQ_API_KEY")),
+        groq_available=bool(os.getenv("GROQ_API_KEY", "").strip()),
         default_asset="IXIC",
-        neural_available=importlib.util.find_spec("torch") is not None,
+        neural_available=neural_available(),
     )
 
 
@@ -147,7 +154,7 @@ TOOL = {
         },
     },
 }
-SYSTEM = """Eres Jarvis, asistente educativo del laboratorio financiero del Equipo 07. Responde en español en 3 frases. Usa consultar_modelo_financiero para cifras y proyecciones. No inventes cifras ni afirmes que son datos en vivo. Di la fecha de los datos y la técnica cuando analices un activo. No des recomendaciones de inversión: explica el experimento, errores y límites. El modo base puede ganar. Groq explica resultados: no es una segunda técnica de pronóstico evaluada. Ante una consulta ajena al laboratorio, explica brevemente tu alcance."""
+SYSTEM = """Eres Jarvis, asistente educativo del laboratorio financiero del Equipo 07. Responde en español en 3 frases. Usa consultar_modelo_financiero para cifras y proyecciones. Para una consulta de KambIA sobre una factura en dólares o si conviene comprar dólares o esperar, consulta USDPEN y explica la decisión experimental de la herramienta al corte histórico. No inventes cifras ni afirmes que son datos en vivo. Di la fecha de los datos y la técnica cuando analices un activo. No des recomendaciones de inversión: explica el experimento, errores y límites. El modo base puede ganar. Groq explica resultados: no es una segunda técnica de pronóstico evaluada. Ante una consulta ajena al laboratorio, explica brevemente tu alcance."""
 
 
 def offline_reply(message, asset, method, window=20, depth=4):
@@ -156,26 +163,52 @@ def offline_reply(message, asset, method, window=20, depth=4):
         "GSPC": r"s&p|sp500|gspc",
         "DJI": r"dow|dji",
         "EURUSD": r"euro|eurusd",
-        "USDPEN": r"kambia|soles|dólar/sol|dolar/sol|usdpen|perú|peru",
+        "USDPEN": r"kamb[ií]a|soles|d[oó]lar\s*/?\s*sol|usd\s*/\s*pen|usdpen|per[uú]|factura",
     }
     ids = [key for key, p in aliases.items() if re.search(p, message, re.I)]
-    if not ids:
+    decision = re.search(r"\b(?:compr\w*|esper\w*|pag\w*)\b", message, re.I)
+    if not ids and decision and re.search(r"\b(?:d[oó]lar(?:es)?|usd)\b", message, re.I):
+        ids = ["USDPEN"]
+    text = message.lower().strip(" \t\n.,¡!¿?")
+    market_query = re.search(
+        r"compar|pron[oó]stic|predic|proye|cierre|analiz|an[aá]lisis|cotiz|"
+        r"\b(?:[aá]rbol|regresi[oó]n|lstm|mae|rmse|activo|t[eé]cnica)\b",
+        text,
+    )
+    if not ids and (market_query or (decision and asset == "USDPEN")):
         ids = [asset]
     assets = [
         analizar_activo(key, method=method, window=window, depth=depth) for key in ids
     ]
-    text = " ".join(
-        f"{a['activo']}: cierre {a['ultimo_cierre']:.{a['decimales']}f}, proyección {a['proyeccion']:.{a['decimales']}f} con {a['tecnica']}. Datos al {a['fecha_datos']}; MAE de prueba {a['mae_prueba']:.4f}."
-        for a in assets
-    )
+    if assets:
+        reply = " ".join(
+            f"{a['activo']}: cierre {a['ultimo_cierre']:.{a['decimales']}f}, "
+            f"proyección {a['proyeccion']:.{a['decimales']}f} con {a['tecnica']}. "
+            f"Datos al {a['fecha_datos']}; MAE de prueba {a['mae_prueba']:.4f}."
+            + (
+                f" KambIA al corte histórico: {a['decision_kambia']}."
+                if "decision_kambia" in a
+                else ""
+            )
+            for a in assets
+        )
+        reply += " Es una proyección experimental, no una recomendación de inversión."
+    else:
+        greeting = re.fullmatch(
+            r"(?:hola|buenas(?: tardes| noches)?|buenos d[ií]as)(?:[ ,]+jarvis)?",
+            text,
+        )
+        reply = ("¡Hola! " if greeting else "") + (
+            "Puedo comparar activos y explicar decisiones de KambIA con datos históricos. "
+            "Prueba «Compara Nasdaq y S&P 500» o «¿Compro dólares o espero?»."
+        )
     return {
-        "reply": text
-        + " Es una proyección experimental, no una recomendación de inversión.",
-        "tool_used": True,
+        "reply": reply,
+        "tool_used": bool(assets),
         "activos_consultados": [a["activo"] for a in assets],
         "market_data": assets,
         "mode": "local",
-        "notice": "Resumen calculado localmente; conversación generativa disponible al configurar Groq.",
+        "notice": "Modo local. La conversación generativa requiere configurar Groq.",
     }
 
 
@@ -204,7 +237,9 @@ def chat():
         raise ValueError("Ventana o profundidad no válida.")
     if not isinstance(data.get("history", []), list):
         raise ValueError("El historial debe ser una lista.")
-    key = os.getenv("GROQ_API_KEY", "")
+    if method == "lstm" and not neural_available():
+        raise ValueError("LSTM requiere el extra neural (PyTorch).")
+    key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         return jsonify(offline_reply(message, asset, method, window, depth))
     try:
@@ -219,8 +254,6 @@ def chat():
             }
         ]
         history = data.get("history", [])
-        if not isinstance(history, list):
-            raise ValueError("El historial debe ser una lista.")
         for item in history[-6:]:
             if (
                 isinstance(item, dict)
@@ -234,23 +267,27 @@ def chat():
         collected = {}
         for _ in range(3):
             response = client.chat.completions.create(
-                model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                model=os.getenv("GROQ_MODEL", "").strip() or DEFAULT_GROQ_MODEL,
                 messages=messages,
                 tools=[TOOL],
                 tool_choice="auto",
                 temperature=0.2,
-                max_completion_tokens=600,
+                max_completion_tokens=2048,
             )
             msg = response.choices[0].message
             if not msg.tool_calls:
+                if not msg.content:
+                    raise RuntimeError("Groq devolvió una respuesta vacía.")
                 return jsonify(
-                    reply=msg.content or "Consulta completada.",
+                    reply=msg.content,
                     tool_used=bool(collected),
                     market_data=list(collected.values()),
                     activos_consultados=[a["activo"] for a in collected.values()],
                     mode="groq",
                 )
-            messages.append(msg.model_dump(exclude_none=True))
+            messages.append(
+                msg.model_dump(include={"role", "content", "tool_calls"}, exclude_none=True)
+            )
             if len(msg.tool_calls) > 5:
                 raise RuntimeError("Demasiadas consultas")
             for tc in msg.tool_calls:
@@ -258,13 +295,17 @@ def chat():
                     result = {"error": "Herramienta no disponible."}
                 else:
                     args = json.loads(tc.function.arguments)
-                    result = analizar_activo(
-                        args.get("activo_id", asset),
-                        method=args.get("method", method),
-                        window=window,
-                        depth=depth,
-                    )
-                    collected[result["activo_id"]] = result
+                    try:
+                        result = analizar_activo(
+                            args.get("activo_id", asset),
+                            method=args.get("method", method),
+                            window=window,
+                            depth=depth,
+                        )
+                    except ValueError as error:
+                        result = {"error": str(error)}
+                    else:
+                        collected[result["activo_id"]] = result
                 messages.append(
                     {
                         "role": "tool",
@@ -273,10 +314,13 @@ def chat():
                     }
                 )
         raise RuntimeError("Límite de consultas alcanzado")
-    except Exception:
-        logger.warning("Groq no disponible; se utiliza resumen local.")
+    except Exception as error:
+        logger.warning(
+            "Groq no disponible (%s). Se utiliza el modo local.",
+            type(error).__name__,
+        )
         result = offline_reply(message, asset, method, window, depth)
-        result["notice"] = "Groq no respondió. El resumen local sigue disponible."
+        result["notice"] = "Groq no respondió. El modo local sigue disponible."
         return jsonify(result)
 
 

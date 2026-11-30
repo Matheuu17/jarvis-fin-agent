@@ -1,6 +1,7 @@
 """Reproducible chronological experiments. No remote calls or pickles at inference."""
 
 import hashlib
+import importlib.util
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -92,10 +93,19 @@ def snapshot_sha256(content: bytes) -> str:
     return hashlib.sha256(normalized).hexdigest()
 
 
+def neural_available():
+    return importlib.util.find_spec("torch") is not None
+
+
 class NeuralModel:
     def __init__(self):
-        import torch
-        from torch import nn
+        try:
+            import torch
+            from torch import nn
+        except (ImportError, OSError) as error:
+            raise ValueError(
+                "LSTM requiere una instalación funcional de PyTorch."
+            ) from error
 
         torch.manual_seed(7)
         torch.set_num_threads(1)
@@ -170,6 +180,8 @@ def experiment(asset="IXIC", window=20, depth=4, include_lstm=False):
         raise ValueError("La profundidad debe estar entre 2 y 8.")
     if type(include_lstm) is not bool:
         raise ValueError("La opción LSTM debe ser verdadera o falsa.")
+    if include_lstm and not neural_available():
+        raise ValueError("LSTM requiere el extra neural (PyTorch).")
     with LOCK:
         return _experiment(asset, window, depth, include_lstm)
 
@@ -269,6 +281,10 @@ def _experiment(asset, window, depth, include_lstm):
     }
 
 
+def buy_now(forecast, close):
+    return forecast >= close
+
+
 def invoice_experiment(result, amount=10000, deadline=10, spread_pct=0.1):
     if result["asset"] != "USDPEN":
         raise ValueError("El simulador de facturas usa dólar/sol.")
@@ -296,7 +312,7 @@ def invoice_experiment(result, amount=10000, deadline=10, spread_pct=0.1):
                 buy = end
                 for j in range(a, end):
                     forecast = pred[history[j + 1]["date"]][key]
-                    if forecast >= history[j]["close"]:
+                    if buy_now(forecast, history[j]["close"]):
                         buy = j
                         break
             cost = amount * history[buy]["close"] * (1 + spread_pct / 100)

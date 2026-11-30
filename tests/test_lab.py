@@ -1,3 +1,6 @@
+import json
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -132,3 +135,125 @@ def test_chat_uses_selected_experiment(monkeypatch):
     assert response.status_code == 200
     assert response.json["market_data"][0]["proyeccion"] == tree["next_close"]
     assert response.json["market_data"][0]["mae_prueba"] == tree["mae"]
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("/", b'id="orb-form"'),
+        ("/mercados", b'data-mode="market"'),
+        ("/kambia", b'data-mode="kambia"'),
+    ],
+)
+def test_workspace_routes(path, content):
+    response = app.test_client().get(path)
+    assert response.status_code == 200
+    assert content in response.data
+    assert all(
+        link in response.data
+        for link in (b'href="/"', b'href="/mercados"', b'href="/kambia"')
+    )
+
+
+@pytest.mark.parametrize("message", ["¡Hola, Jarvis!", "¿Qué puedes hacer?"])
+def test_local_small_talk_avoids_market_calculation(monkeypatch, message):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = app.test_client().post("/api/chat", json={"message": message})
+    assert response.status_code == 200
+    assert response.json["tool_used"] is False
+    assert response.json["market_data"] == []
+    assert "KambIA" in response.json["reply"]
+
+
+def test_chat_kambia_uses_evaluated_projection(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = app.test_client().post(
+        "/api/chat", json={"message": "¿Compro dólares o espero?"}
+    )
+    r = experiment("USDPEN")
+    linear = next(row for row in r["rows"] if row["id"] == "linear")
+    expected = "Comprar hoy" if linear["next_close"] >= r["last_close"] else "Esperar"
+    assert response.status_code == 200
+    (asset,) = response.json["market_data"]
+    assert asset["activo_id"] == "USDPEN"
+    assert asset["tecnica_id"] == "linear"
+    assert asset["decision_kambia"] == expected
+    assert expected in response.json["reply"]
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/api/experiment", {"include_lstm": True}),
+        ("/api/invoices", {"include_lstm": True}),
+        ("/api/export", {"include_lstm": True}),
+        ("/api/chat", {"message": "Nasdaq", "method": "lstm"}),
+    ],
+)
+def test_neural_without_pytorch_returns_clear_error(monkeypatch, path, payload):
+    monkeypatch.setattr("app.neural_available", lambda: False)
+    monkeypatch.setattr("lab.neural_available", lambda: False)
+    response = app.test_client().post(path, json=payload)
+    assert response.status_code == 400
+    assert "PyTorch" in response.json["error"]
+
+
+def test_chat_falls_back_when_groq_fails(monkeypatch):
+    def unavailable(**kwargs):
+        raise RuntimeError("Servicio simulado en prueba")
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr("groq.Groq", unavailable)
+    response = app.test_client().post(
+        "/api/chat", json={"message": "Compara Nasdaq y S&P 500"}
+    )
+    assert response.status_code == 200
+    assert response.json["mode"] == "local"
+    assert len(response.json["market_data"]) == 2
+    assert "Groq no respondió" in response.json["notice"]
+
+
+def test_groq_can_explain_the_kambia_tool_result(monkeypatch):
+    from groq.types.chat import ChatCompletionMessage
+
+    def complete(**kwargs):
+        assert kwargs["model"] == "openai/gpt-oss-120b"
+        last = kwargs["messages"][-1]
+        if last["role"] == "tool":
+            result = json.loads(last["content"])
+            assert result["activo_id"] == "USDPEN"
+            assert "reasoning" not in kwargs["messages"][-2]
+            message = ChatCompletionMessage(
+                role="assistant", content=result["decision_kambia"]
+            )
+        else:
+            message = ChatCompletionMessage(
+                role="assistant",
+                reasoning="Este campo no pertenece al historial que se reenvía.",
+                tool_calls=[
+                    {
+                        "id": "call_kambia",
+                        "type": "function",
+                        "function": {
+                            "name": "consultar_modelo_financiero",
+                            "arguments": '{"activo_id":"USDPEN"}',
+                        },
+                    }
+                ],
+            )
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.setattr(
+        "groq.Groq",
+        lambda **kwargs: SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=complete))
+        ),
+    )
+    response = app.test_client().post(
+        "/api/chat", json={"message": "¿Compro dólares o espero?"}
+    )
+    assert response.status_code == 200
+    assert response.json["mode"] == "groq"
+    assert response.json["reply"] == response.json["market_data"][0]["decision_kambia"]

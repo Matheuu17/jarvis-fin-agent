@@ -4,13 +4,18 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090e16">
 <title>Jarvis · Laboratorio financiero</title>
 <link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}">
+<script src="{{ url_for('static',filename='chart.js') }}" defer></script>
 <script src="{{ url_for('static',filename='app.js') }}" defer></script>
 </head>
-<body>
+<body data-mode="{{ mode }}">
 <a class="skip" href="#workspace">Saltar al análisis</a>
 <aside class="rail" aria-label="Navegación del laboratorio">
   <a class="brand" href="/" aria-label="Jarvis, inicio"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 6h18v14l-9 7-9-7V6Zm4 7 5 4 5-4M16 17v7"/></svg><span>JARVIS<small>Laboratorio financiero</small></span></a>
-  <nav aria-label="Espacios de trabajo"><button class="nav-button selected" id="market-mode" aria-pressed="true"><span>Mercados</span><small>Comparar predicciones</small></button><button class="nav-button" id="kambia-mode" aria-pressed="false"><span>KambIA</span><small>Simular una factura en dólares</small></button></nav>
+  <nav aria-label="Espacios de trabajo">
+    <a class="nav-button" href="/"><span>Orbe</span><small>Hablar con Jarvis</small></a>
+    <a class="nav-button" id="market-mode" href="/mercados"{% if mode == 'market' %} aria-current="page"{% endif %}><span>Mercados</span><small>Comparar predicciones</small></a>
+    <a class="nav-button" id="kambia-mode" href="/kambia"{% if mode == 'kambia' %} aria-current="page"{% endif %}><span>KambIA</span><small>Simular una factura en dólares</small></a>
+  </nav>
   <div class="rail-note"><span class="status-dot"></span> Experimentos reproducibles<p>Datos históricos. Resultados medidos. El método más simple también puede ganar.</p></div>
   <footer class="rail-footer">Agentes Inteligentes<br><strong>Equipo 07 · USIL</strong><a href="https://github.com/Matheuu17/jarvis-fin-agent" target="_blank" rel="noreferrer">Ver repositorio <span aria-hidden="true">↗</span></a></footer>
 </aside>

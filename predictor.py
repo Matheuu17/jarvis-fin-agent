@@ -1,6 +1,6 @@
 """Stable interface for Jarvis tools, backed by the same evaluated experiment."""
 
-from lab import ASSETS, experiment
+from lab import ASSETS, buy_now, experiment
 
 ACTIVOS_INFO = ASSETS
 
@@ -17,7 +17,7 @@ def analizar_activo(
     r = experiment(activo_id, window=window, depth=depth, include_lstm=method == "lstm")
     row = next(x for x in r["rows"] if x["id"] == method)
     variation = row["variation_pct"]
-    return {
+    result = {
         "activo_id": activo_id,
         "activo": r["name"],
         "ticker": r["ticker"],
@@ -32,9 +32,15 @@ def analizar_activo(
         "decimales": r["decimals"],
         "fecha_datos": r["as_of"],
         "tecnica": row["name"],
+        "tecnica_id": method,
         "mae_prueba": row["mae"],
         "mejor_tecnica_prueba": next(
             x["name"] for x in r["rows"] if x["id"] == r["winner"]
         ),
         "nota": "Proyección experimental a partir de una captura histórica; no es una cotización en vivo ni una recomendación de inversión.",
     }
+    if activo_id == "USDPEN":
+        result["decision_kambia"] = (
+            "Comprar hoy" if buy_now(row["next_close"], r["last_close"]) else "Esperar"
+        )
+    return result

@@ -18,6 +18,7 @@ from predictor import analizar_activo
 load_dotenv(Path(__file__).with_name(".env"))
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 24 * 1024
+CHAT_HISTORY_LIMIT = 12
 logger = logging.getLogger(__name__)
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
@@ -50,7 +51,10 @@ def large(error):
 
 @app.get("/")
 def index():
-    return render_template("orbe.html", mode="orb")
+    return render_template(
+        "orbe.html", mode="orb", history_limit=CHAT_HISTORY_LIMIT,
+        chat_max_bytes=app.config["MAX_CONTENT_LENGTH"],
+    )
 
 
 @app.get("/mercados")
@@ -215,7 +219,7 @@ def currency_purchase(message, history, method, window, depth):
         return None
     explain = re.fullmatch(r"(?:y\s+)?por qu[eé]", text, re.I)
     previous = [
-        item["content"][:2000] for item in history[-6:]
+        item["content"][:2000] for item in history
         if isinstance(item, dict) and item.get("role") == "user"
         and isinstance(item.get("content"), str)
     ]
@@ -232,7 +236,7 @@ def currency_purchase(message, history, method, window, depth):
         return local_response("Tengo datos para dólar/sol y euro/dólar. ¿Te sirve alguno de esos pares?")
 
     tokens = list(CURRENCY.finditer(text))
-    if not tokens and previous and re.match(r"^(?:y\b|entonces\b|mejor\b|me esper|espero\b)", text, re.I):
+    if not tokens and previous and not mentioned_assets(text) and not re.search(r"moneda|divisa", text, re.I):
         recent = previous[-1]
         if re.match(r"^(?:con|en|pagando en) ", recent, re.I) and len(previous) > 1:
             recent = f"{previous[-2]} {recent}"
@@ -240,6 +244,24 @@ def currency_purchase(message, history, method, window, depth):
         if tokens:
             text = recent
     if not tokens:
+        ids = mentioned_assets(message)
+        if not ids and not re.search(r"moneda|divisa", message, re.I):
+            ids = next(
+                (ids for turn in reversed(previous) if (ids := mentioned_assets(turn))), []
+            )
+        if len(ids) == 1 and ASSETS[ids[0]]["unit"] == "puntos":
+            index = analizar_activo(ids[0], method=method, window=window, depth=depth)
+            close, forecast = index["ultimo_cierre"], index["proyeccion"]
+            trend = "a mantenerse"
+            if forecast < close:
+                trend = "a bajar"
+            elif forecast > close:
+                trend = "a subir"
+            return local_response(
+                f"Para decidir una compra hoy, revisaría primero una cotización actual. "
+                f"En el corte del {display_date(index['fecha_datos'])}, {index['activo']} apuntaba {trend}.",
+                [index],
+            )
         if re.search(r"\bfacturas?\b|kamb[ií]a", text, re.I):
             target, payment = "USD", "PEN"
         elif mentioned_assets(text) or not re.search(r"moneda|compr|esper", text, re.I):
@@ -451,6 +473,7 @@ def chat():
     history = data.get("history", [])
     if not isinstance(history, list):
         raise ValueError("El historial debe ser una lista.")
+    history = history[-CHAT_HISTORY_LIMIT:]
     if method == "lstm" and not neural_available():
         raise ValueError("LSTM requiere el extra neural (PyTorch).")
     if purchase := currency_purchase(message, history, method, window, depth):
@@ -477,7 +500,7 @@ def chat():
                 + f" Activo seleccionado: {asset}; técnica seleccionada: {method}.",
             }
         ]
-        for item in history[-6:]:
+        for item in history:
             if (
                 isinstance(item, dict)
                 and item.get("role") in ("user", "assistant")

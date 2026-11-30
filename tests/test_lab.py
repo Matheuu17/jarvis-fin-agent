@@ -410,3 +410,20 @@ def test_currency_purchase_with_same_currency_asks_what_to_receive():
     assert r.status_code == 200
     assert r.json["market_data"] == []
     assert "¿Qué moneda quieres recibir" in r.json["reply"]
+
+
+@pytest.mark.parametrize(("extra_messages", "keeps_nasdaq"), [(10, True), (12, False)])
+def test_purchase_followup_uses_at_most_twelve_messages(extra_messages, keeps_nasdaq):
+    history = [{"role": "user", "content": "¿Debería comprar Nasdaq ahora o esperar?"}]
+    history.extend({"role": "assistant", "content": "Seguimos."} for _ in range(extra_messages))
+    r = app.test_client().post(
+        "/api/chat",
+        json={"message": "Con los datos, ¿me sugieres comprar o esperarías?", "history": history},
+    )
+    assert r.status_code == 200
+    if keeps_nasdaq:
+        assert r.json["market_data"][0]["activo_id"] == "IXIC"
+        assert "Nasdaq" in r.json["reply"]
+    else:
+        assert r.json["market_data"] == []
+        assert "¿Qué moneda" in r.json["reply"]

@@ -29,7 +29,7 @@
         aria-label="Activar el reconocimiento de voz"></canvas>
       <div id="subtitle" class="subtitle" aria-live="polite">Pulsa el orbe para hablar o escribe tu consulta.</div>
       <div id="tags" class="tags" aria-label="Activos consultados"></div>
-      <form id="orb-form">
+      <form id="orb-form" data-history-limit="{{ history_limit }}" data-chat-max-bytes="{{ chat_max_bytes }}">
         <label for="orb-message">Tu consulta</label>
         <div class="orb-input">
           <input id="orb-message" name="message" type="text" maxlength="2000" required

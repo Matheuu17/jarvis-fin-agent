@@ -508,6 +508,9 @@
   let busy = false;
   const chatHistory = [];
   const form = $("orb-form");
+  const historyLimit = Number(form.dataset.historyLimit);
+  const chatMaxBytes = Number(form.dataset.chatMaxBytes);
+  const encoder = new TextEncoder();
   const input = $("orb-message");
   const send = $("orb-send");
 
@@ -533,13 +536,15 @@
     };
 
     try {
-      const data = await postJSON("/api/chat", {
-        message: text,
-        history: chatHistory.slice(-6)
-      });
+      const payload = { message: text, history: chatHistory.slice(-historyLimit) };
+      while (payload.history.length && encoder.encode(JSON.stringify(payload)).length > chatMaxBytes) {
+        payload.history.shift();
+      }
+      const data = await postJSON("/api/chat", payload);
       if (currentTurn !== turn) return;
       const reply = cleanText(data.reply || "El servidor no devolvió una respuesta.");
       chatHistory.push({ role: "user", content: text }, { role: "assistant", content: reply });
+      if (chatHistory.length > historyLimit) chatHistory.splice(0, chatHistory.length - historyLimit);
       if (input.value.trim() === text) input.value = "";
       const assets = normalizeAssets(data);
       if (assets.length) {
